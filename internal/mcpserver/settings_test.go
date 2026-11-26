@@ -84,3 +84,70 @@ func TestSellToolsFollowSettings(t *testing.T) {
 		t.Fatal("reload didn't pick up the other process's save")
 	}
 }
+
+func TestSaveSettingsOnly(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := config.Default()
+	cfg.ApplySaved(nil)
+	s := New(cfg, st, nil)
+
+	isSell := func(k string) bool { return k == "sell.show_price" || k == "sell.post_gap" }
+	isShared := func(k string) bool { return !isSell(k) }
+
+	if err := s.SaveSettings(ctx, config.Settings{
+		"sell.show_price": json.RawMessage(`false`),
+		"dedupe.window":   json.RawMessage(`7200`),
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replacing owned keys keeps unowned keys and drops omitted owned keys.
+	if err := s.SaveSettingsOnly(ctx, config.Settings{"sell.post_gap": json.RawMessage(`10`)}, isSell, 1); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := saved["sell.show_price"]; ok {
+		t.Fatalf("omitted owned key kept: %v", saved)
+	}
+	if string(saved["sell.post_gap"]) != "10" || string(saved["dedupe.window"]) != "7200" {
+		t.Fatalf("after sell save = %v", saved)
+	}
+	if !cfg.Live().Sell.ShowPrice || cfg.Live().Sell.PostGap.Seconds() != 10 || cfg.Live().Dedupe.Window.Seconds() != 7200 {
+		t.Fatalf("live config = %+v", cfg.Live())
+	}
+
+	// Failed validation leaves both saved and live settings untouched.
+	if err := s.SaveSettingsOnly(ctx, config.Settings{"dedupe.window": json.RawMessage(`1`)}, isShared, 1); err == nil {
+		t.Fatal("bad dedupe.window succeeded")
+	}
+	saved, err = s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved["dedupe.window"]) != "7200" || string(saved["sell.post_gap"]) != "10" {
+		t.Fatalf("failed save mutated store: %v", saved)
+	}
+	if cfg.Live().Dedupe.Window.Seconds() != 7200 {
+		t.Fatalf("failed save mutated live config: %v", cfg.Live().Dedupe.Window)
+	}
+
+	// Clearing shared keys keeps owned per-user keys.
+	if err := s.SaveSettingsOnly(ctx, config.Settings{}, isShared, 1); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := saved["dedupe.window"]; ok || string(saved["sell.post_gap"]) != "10" {
+		t.Fatalf("after shared clear = %v", saved)
+	}
+}

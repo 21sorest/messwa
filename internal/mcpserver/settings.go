@@ -23,7 +23,7 @@ func (s *Server) Settings(ctx context.Context) (config.Settings, error) {
 }
 
 // SaveSettings replaces the saved settings with all after checking them
-// against config.toml, and makes them live. by is the admin saving them.
+// against config.toml, and makes them live. by is the user saving them.
 // Nothing changes when they don't check out.
 func (s *Server) SaveSettings(ctx context.Context, all config.Settings, by int64) error {
 	if s.st == nil {
@@ -31,6 +31,38 @@ func (s *Server) SaveSettings(ctx context.Context, all config.Settings, by int64
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	return s.saveSettingsLocked(ctx, all, by)
+}
+
+// SaveSettingsOnly replaces the saved settings that owns claims with set,
+// keeping every other saved key. Nothing changes when the merged settings
+// fail validation.
+func (s *Server) SaveSettingsOnly(ctx context.Context, set config.Settings, owns func(key string) bool, by int64) error {
+	if s.st == nil {
+		return errors.New("no database")
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	if owns == nil {
+		return s.saveSettingsLocked(ctx, set, by)
+	}
+	saved, _, err := s.st.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	merged := make(config.Settings, len(saved)+len(set))
+	for k, v := range saved {
+		if !owns(k) {
+			merged[k] = v
+		}
+	}
+	for k, v := range set {
+		merged[k] = v
+	}
+	return s.saveSettingsLocked(ctx, merged, by)
+}
+
+func (s *Server) saveSettingsLocked(ctx context.Context, all config.Settings, by int64) error {
 	if _, err := s.cfg.File().WithSettings(all); err != nil {
 		return err
 	}

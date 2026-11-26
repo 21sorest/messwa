@@ -22,14 +22,15 @@ type settingsGroup struct {
 // the page overrides. Restart lists keys saved with a value run won't use
 // until it restarts.
 type settingsState struct {
-	Values   map[string]any  `json:"values"`
-	Defaults map[string]any  `json:"defaults"`
-	Saved    []string        `json:"saved"`
-	Restart  []string        `json:"restart"`
-	Groups   []settingsGroup `json:"groups"`
-	Meals    []string        `json:"meals"`
-	Messes   []string        `json:"messes"`
-	Wording  wordingInfo     `json:"wording"`
+	Values           map[string]any  `json:"values"`
+	Defaults         map[string]any  `json:"defaults"`
+	Saved            []string        `json:"saved"`
+	Restart          []string        `json:"restart"`
+	Groups           []settingsGroup `json:"groups"`
+	Meals            []string        `json:"meals"`
+	Messes           []string        `json:"messes"`
+	Wording          wordingInfo     `json:"wording"`
+	ReadsScreenshots bool            `json:"reads_screenshots"`
 }
 
 // mealTimesKey is the meal windows on the settings page. Unlike the keys
@@ -65,25 +66,25 @@ func newWordingInfo() wordingInfo {
 	return wordingInfo{Slots: slots, Vars: wording.Vars, MaxVariants: wording.MaxVariants, MaxParts: wording.MaxParts, MaxLen: wording.MaxLen}
 }
 
-// settingsRoutes adds the settings API. srv and cfg are the signed-in
-// user's own, so the selling settings it saves (see perUserSetting) apply
-// to their WhatsApp only. Members see and save only those; admins also get
-// the shared ones.
-func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
+func sharedSetting(k string) bool { return !perUserSetting(k) }
+
+// settingsRoutes adds the per-user and admin settings APIs. srv and cfg
+// belong to the signed-in user: /api/settings covers only their own
+// per-user keys, while /api/admin/settings (admins only) covers the shared
+// keys and meal times. Saving one side keeps the other's saved keys.
+func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server, readsScreenshots bool) {
 	member := func(h http.HandlerFunc) http.Handler { return requireRole(accounts.Member, h) }
-	mine := func(r *http.Request, k string) bool {
-		return perUserSetting(k) || accounts.UserFrom(r.Context()).IsAdmin()
-	}
-	only := func(r *http.Request, m map[string]any) map[string]any {
+	admin := func(h http.HandlerFunc) http.Handler { return requireRole(accounts.Admin, h) }
+	only := func(keep func(string) bool, m map[string]any) map[string]any {
 		for k := range m {
-			if !mine(r, k) {
+			if !keep(k) {
 				delete(m, k)
 			}
 		}
 		return m
 	}
 
-	state := func(w http.ResponseWriter, r *http.Request) {
+	userState := func(w http.ResponseWriter, r *http.Request) {
 		saved, err := srv.Settings(r.Context())
 		if err != nil {
 			jsonError(w, err.Error(), http.StatusInternalServerError)
@@ -95,10 +96,19 @@ func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Serve
 			return
 		}
 		live := cfg.Live()
-		out := settingsState{Values: only(r, live.Values()), Defaults: only(r, cfg.File().Values()),
-			Saved: []string{}, Restart: []string{}, Groups: []settingsGroup{}, Meals: []string{}, Messes: []string{}, Wording: newWordingInfo()}
+		out := settingsState{
+			Values:           only(perUserSetting, live.Values()),
+			Defaults:         only(perUserSetting, cfg.File().Values()),
+			Saved:            []string{},
+			Restart:          []string{},
+			Groups:           []settingsGroup{},
+			Meals:            []string{},
+			Messes:           []string{},
+			Wording:          newWordingInfo(),
+			ReadsScreenshots: readsScreenshots,
+		}
 		for _, k := range config.SettingKeys() {
-			if !mine(r, k) {
+			if !perUserSetting(k) {
 				continue
 			}
 			if _, ok := saved[k]; ok {
@@ -118,21 +128,54 @@ func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Serve
 		for _, m := range cfg.Messes {
 			out.Messes = append(out.Messes, m.Name)
 		}
-		if mine(r, mealTimesKey) {
-			out.Values[mealTimesKey] = mealTimes(meals.Times(cfg))
-			out.Defaults[mealTimesKey] = mealTimes(cfg.Meals)
-			if meals.Shared() != nil {
-				out.Saved = append(out.Saved, mealTimesKey)
+		writeJSON(w, r, out)
+	}
+
+	adminState := func(w http.ResponseWriter, r *http.Request) {
+		saved, err := srv.Settings(r.Context())
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		live := cfg.Live()
+		out := settingsState{
+			Values:   only(sharedSetting, live.Values()),
+			Defaults: only(sharedSetting, cfg.File().Values()),
+			Saved:    []string{},
+			Restart:  []string{},
+			Groups:   []settingsGroup{},
+			Meals:    []string{},
+			Messes:   []string{},
+		}
+		for _, k := range config.SettingKeys() {
+			if !sharedSetting(k) {
+				continue
 			}
+			if _, ok := saved[k]; ok {
+				out.Saved = append(out.Saved, k)
+			}
+			// cfg is what run started with; live has every save since.
+			if config.NeedsRestart(k) && !config.SameValue(k, cfg, live) {
+				out.Restart = append(out.Restart, k)
+			}
+		}
+		for _, m := range cfg.Meals {
+			out.Meals = append(out.Meals, m.Name)
+		}
+		for _, m := range cfg.Messes {
+			out.Messes = append(out.Messes, m.Name)
+		}
+		out.Values[mealTimesKey] = mealTimes(meals.Times(cfg))
+		out.Defaults[mealTimesKey] = mealTimes(cfg.Meals)
+		if meals.Shared() != nil {
+			out.Saved = append(out.Saved, mealTimesKey)
 		}
 		writeJSON(w, r, out)
 	}
 
-	mux.Handle("GET /api/settings", member(state))
+	mux.Handle("GET /api/settings", member(userState))
 
-	// PUT replaces every saved setting: keys left out go back to
-	// config.toml. For an admin that includes the meal times, which change
-	// for every account.
+	// PUT replaces saved per-user settings and keeps saved shared keys.
 	mux.Handle("PUT /api/settings", member(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Values map[string]json.RawMessage `json:"values"`
@@ -144,8 +187,34 @@ func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Serve
 			in.Values = map[string]json.RawMessage{}
 		}
 		for k := range in.Values {
-			if !mine(r, k) {
+			if !perUserSetting(k) {
 				jsonError(w, "only admins change "+k, http.StatusForbidden)
+				return
+			}
+		}
+		if err := srv.SaveSettingsOnly(r.Context(), config.Settings(in.Values), perUserSetting, accounts.UserFrom(r.Context()).ID); err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		userState(w, r)
+	}))
+
+	mux.Handle("GET /api/admin/settings", admin(adminState))
+
+	// PUT replaces saved shared settings and meal times, keeping saved per-user keys.
+	mux.Handle("PUT /api/admin/settings", admin(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Values map[string]json.RawMessage `json:"values"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.Values == nil {
+			in.Values = map[string]json.RawMessage{}
+		}
+		for k := range in.Values {
+			if perUserSetting(k) {
+				jsonError(w, k+" is a per-user setting", http.StatusBadRequest)
 				return
 			}
 		}
@@ -163,16 +232,14 @@ func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Serve
 			}
 			delete(in.Values, mealTimesKey)
 		}
-		if err := srv.SaveSettings(r.Context(), config.Settings(in.Values), accounts.UserFrom(r.Context()).ID); err != nil {
+		if err := srv.SaveSettingsOnly(r.Context(), config.Settings(in.Values), sharedSetting, accounts.UserFrom(r.Context()).ID); err != nil {
 			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if mine(r, mealTimesKey) {
-			if err := meals.Save(times); err != nil {
-				jsonError(w, "meal times: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
+		if err := meals.Save(times); err != nil {
+			jsonError(w, "meal times: "+err.Error(), http.StatusInternalServerError)
+			return
 		}
-		state(w, r)
+		adminState(w, r)
 	}))
 }
