@@ -55,9 +55,15 @@ func TestSettingsAPI(t *testing.T) {
 	if res := member.get(t, "/settings.html", nil); res.StatusCode != 200 {
 		t.Fatalf("member settings page = %d, want 200", res.StatusCode)
 	}
+	if res := member.get(t, "/admin-settings.html", nil); res.StatusCode == 200 {
+		t.Fatal("member opened the app settings page")
+	}
 
 	// Admins also get only per-user settings on /api/settings.
 	admin := d.as(t, accounts.Admin)
+	if res := admin.get(t, "/admin-settings.html", nil); res.StatusCode != 200 {
+		t.Fatalf("admin app settings page = %d, want 200", res.StatusCode)
+	}
 	var got settingsState
 	if res := admin.get(t, "/api/settings", &got); res.StatusCode != 200 {
 		t.Fatalf("admin GET /api/settings = %d", res.StatusCode)
