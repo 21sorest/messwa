@@ -529,10 +529,34 @@ func (a *deviceAccount) Unlink(ctx context.Context) error {
 	a.err = ""
 	return nil
 }
+
+// attentionCount is how many attention items user id has open, or 0.
+func (m *deviceAccounts) attentionCount(ctx context.Context, id int64) int {
+	m.mu.Lock()
+	var srv *mcpserver.Server
+	if a := m.users[id]; a != nil {
+		srv = a.srv
+	}
+	m.mu.Unlock()
+	if srv == nil {
+		return 0
+	}
+	items, err := srv.Attention(ctx, id)
+	if err != nil {
+		return 0
+	}
+	return len(items)
+}
+
 func (m *deviceAccounts) close() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	open := make([]*deviceAccount, 0, len(m.users))
 	for _, a := range m.users {
+		open = append(open, a)
+	}
+	clear(m.users)
+	m.mu.Unlock()
+	for _, a := range open {
 		if a.stop != nil {
 			a.stop()
 		}

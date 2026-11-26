@@ -1123,6 +1123,14 @@ Done hides an issue for you until it changes. It doesn't send a refund or retry 
 
 Alert me turns on browser alerts after the browser asks for permission. Each issue alerts once per browser, and nothing fires for issues already listed when you turned alerts on. Alerts only work while a dashboard tab is open, and the list refreshes every 15 seconds. They aren't push notifications while the app is closed.
 
+#### Push alerts
+
+The Notifications card on the settings page controls alert channels for your account. You can turn Web Push on or off for the browser you are using, send a test push, toggle WhatsApp messages to yourself, pick which attention kinds alert, and set quiet hours. Web Push reaches the device even when no dashboard tab is open, including when WhatsApp disconnects.
+
+The `[push]` keys in `config.toml` are optional. Leave `vapid_public` and `vapid_private` empty and messwa generates a VAPID key pair once and stores it in the database. Set `[push] subject` to a real `mailto:` address or `https://` URL, since push services such as Apple's reject placeholder or localhost subjects.
+
+Serve the dashboard over HTTPS (or `localhost`) for Web Push and app install to work. On iOS, add the dashboard to the Home Screen from Safari first, then open it from the Home Screen to turn push on.
+
 ### Sale conversation review
 
 Open a sale or buyer and expand **Know more about the sale** for the buyer,

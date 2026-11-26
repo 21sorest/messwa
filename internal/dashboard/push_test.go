@@ -1,0 +1,531 @@
+package dashboard
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/hkdf"
+
+	"messwa/internal/accounts"
+	"messwa/internal/config"
+	"messwa/internal/mcpserver"
+	"messwa/internal/store"
+	"messwa/internal/webpush"
+)
+
+func testSubKeys(t *testing.T) (p256dh, auth string) {
+	t.Helper()
+	_, p256dh, _, auth = testSubKeyMaterial(t)
+	return p256dh, auth
+}
+
+func testSubKeyMaterial(t *testing.T) (priv *ecdh.PrivateKey, p256dh string, rawAuth []byte, auth string) {
+	t.Helper()
+	var err error
+	priv, err = ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAuth = make([]byte, 16)
+	if _, err := rand.Read(rawAuth); err != nil {
+		t.Fatal(err)
+	}
+	return priv,
+		base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
+		rawAuth,
+		base64.RawURLEncoding.EncodeToString(rawAuth)
+}
+
+func decryptPushBody(t *testing.T, priv *ecdh.PrivateKey, auth, body []byte) []byte {
+	t.Helper()
+	salt := body[:16]
+	_ = binary.BigEndian.Uint32(body[16:20])
+	idLen := int(body[20])
+	senderPubBytes := body[21 : 21+idLen]
+	senderPub, err := ecdh.P256().NewPublicKey(senderPubBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := priv.ECDH(senderPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := append([]byte("WebPush: info\x00"), priv.PublicKey().Bytes()...)
+	info = append(info, senderPubBytes...)
+	ikm := make([]byte, 32)
+	io.ReadFull(hkdf.New(sha256.New, shared, auth, info), ikm)
+	cek := make([]byte, 16)
+	io.ReadFull(hkdf.New(sha256.New, ikm, salt, []byte("Content-Encoding: aes128gcm\x00")), cek)
+	nonce := make([]byte, 12)
+	io.ReadFull(hkdf.New(sha256.New, ikm, salt, []byte("Content-Encoding: nonce\x00")), nonce)
+	block, _ := aes.NewCipher(cek)
+	gcm, _ := cipher.NewGCM(block)
+	plain, err := gcm.Open(nil, nonce, body[21+idLen:], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain = []byte(strings.TrimRight(string(plain), "\x00"))
+	return plain[:len(plain)-1]
+}
+
+func TestPushAuthAndCSRF(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	d := startDashboard(t, cfg, st, mcpserver.New(cfg, st, nil), NewHub())
+
+	// Anonymous requests are rejected with 401 and Cache-Control: no-store.
+	anon := &http.Client{}
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/api/push"},
+		{"POST", "/api/push"},
+		{"DELETE", "/api/push"},
+		{"POST", "/api/push/test"},
+	} {
+		req, _ := http.NewRequest(tc.method, d.URL+tc.path, strings.NewReader(`{}`))
+		if tc.method != "GET" {
+			req.Header.Set("Origin", d.URL)
+		}
+		res, err := anon.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("anon %s %s: %d, want 401", tc.method, tc.path, res.StatusCode)
+		}
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("anon %s %s Cache-Control = %q, want no-store", tc.method, tc.path, cc)
+		}
+	}
+
+	// Unapproved (pending) account gets 403.
+	jar, _ := cookiejar.New(nil)
+	pending := &testClient{Client: &http.Client{Jar: jar}, d: d}
+	res := pending.send(t, "POST", "/api/signup", map[string]string{"name": "pendinguser", "password": "pw"})
+	var me struct{ CSRF string }
+	json.NewDecoder(res.Body).Decode(&me)
+	res.Body.Close()
+	pending.csrf = me.CSRF
+	if r := pending.get(t, "/api/push", nil); r.StatusCode != http.StatusForbidden {
+		t.Errorf("pending GET /api/push: %d, want 403", r.StatusCode)
+	}
+
+	// Mutating endpoints enforce CSRF token and same-origin.
+	member := d.as(t, accounts.Member)
+	csrf := member.csrf
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/api/push"},
+		{"DELETE", "/api/push"},
+		{"POST", "/api/push/test"},
+	} {
+		member.csrf = ""
+		res := member.send(t, tc.method, tc.path, map[string]any{})
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("missing CSRF %s %s: %d, want 403", tc.method, tc.path, res.StatusCode)
+		}
+		member.csrf = csrf
+
+		req, _ := http.NewRequest(tc.method, d.URL+tc.path, strings.NewReader(`{}`))
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("X-CSRF-Token", csrf)
+		res, err := member.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("cross-origin %s %s: %d, want 403", tc.method, tc.path, res.StatusCode)
+		}
+	}
+}
+
+func TestValidatePushEndpoint(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		ok   bool
+	}{
+		{"fcm", "https://fcm.googleapis.com/fcm/send/abc", true},
+		{"fcm explicit 443", "https://fcm.googleapis.com:443/fcm/send/abc", true},
+		{"fcm uppercase", "https://FCM.GOOGLEAPIS.COM/fcm/send/abc", true},
+		{"android googleapis", "https://android.googleapis.com/gcm/send/abc", true},
+		{"mozilla updates", "https://updates.push.services.mozilla.com/wpush/v2/abc", true},
+		{"mozilla subdomain", "https://autopush.push.services.mozilla.com/wpush/v2/abc", true},
+		{"apple web push", "https://web.push.apple.com/Q123", true},
+		{"apple subdomain", "https://api.push.apple.com/3/device/abc", true},
+		{"windows notify", "https://wns2-bl2p.notify.windows.com/w/?token=abc", true},
+		{"windows wns", "https://db5.wns.windows.com/w/?token=abc", true},
+		{"chrome jmt fcm", "https://jmt17.google.com/fcm/send/abc:APA91b", true},
+		{"google host off the fcm path", "https://jmt17.google.com/search?q=x", false},
+		{"bare google.com fcm path", "https://google.com/fcm/send/abc", false},
+		{"google suffix trick", "https://jmt17.google.com.evil.test/fcm/send/abc", false},
+		{"google encoded path trick", "https://jmt17.google.com/%2Ffcm/send/abc", false},
+
+		// SSRF and malformed tricks.
+		{"empty", "", false},
+		{"http scheme", "http://fcm.googleapis.com/fcm/send/abc", false},
+		{"arbitrary googleapis subdomain", "https://www.googleapis.com/storage/v1/b", false},
+		{"fcm subdomain", "https://sub.fcm.googleapis.com/fcm/send/abc", false},
+		{"suffix trick", "https://fcm.googleapis.com.evil.test/", false},
+		{"query trick", "https://evil.test/?x=fcm.googleapis.com", false},
+		{"userinfo trick", "https://user@fcm.googleapis.com/", false},
+		{"empty userinfo trick", "https://@fcm.googleapis.com/", false},
+		{"non-443 port", "https://fcm.googleapis.com:8443/", false},
+		{"trailing colon port", "https://fcm.googleapis.com:/fcm/send/abc", false},
+		{"bare mozilla suffix", "https://push.services.mozilla.com/wpush/v2/abc", false},
+		{"bare apple suffix", "https://push.apple.com/abc", false},
+		{"no dot apple trick", "https://evilpush.apple.com/abc", false},
+		{"double dot apple trick", "https://a..push.apple.com/abc", false},
+		{"bare windows notify suffix", "https://notify.windows.com/abc", false},
+		{"bare windows wns suffix", "https://wns.windows.com/abc", false},
+		{"loopback ip", "https://127.0.0.1/push", false},
+		{"private ip", "https://169.254.169.254/latest/meta-data/", false},
+		{"whitespace", "https://fcm.googleapis.com/fcm/send/a b", false},
+		{"opaque url", "https:fcm.googleapis.com/abc", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := validatePushEndpoint(tc.raw)
+			if tc.ok && err != nil {
+				t.Fatalf("validatePushEndpoint(%q) unexpected error: %v", tc.raw, err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatalf("validatePushEndpoint(%q) = %q, want error", tc.raw, got)
+			}
+		})
+	}
+}
+
+func TestPushValidation(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	d := startDashboard(t, cfg, st, mcpserver.New(cfg, st, nil), NewHub())
+	c := d.as(t, accounts.Member)
+
+	p256, auth := testSubKeys(t)
+	validEP := "https://fcm.googleapis.com/fcm/send/test-1"
+	cases := map[string]struct {
+		body    any
+		wantErr string
+	}{
+		"empty endpoint":  {map[string]any{"endpoint": "", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint is required"},
+		"http endpoint":   {map[string]any{"endpoint": "http://fcm.googleapis.com/1", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint must be a push service URL"},
+		"unknown host":    {map[string]any{"endpoint": "https://push.example/1", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint must be a push service URL"},
+		"ssrf suffix":     {map[string]any{"endpoint": "https://fcm.googleapis.com.evil.test/", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint must be a push service URL"},
+		"ssrf port":       {map[string]any{"endpoint": "https://fcm.googleapis.com:8443/", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint must be a push service URL"},
+		"ssrf userinfo":   {map[string]any{"endpoint": "https://user@fcm.googleapis.com/", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint must be a push service URL"},
+		"missing host":    {map[string]any{"endpoint": "https:///path", "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint must be a push service URL"},
+		"long endpoint":   {map[string]any{"endpoint": "https://fcm.googleapis.com/" + strings.Repeat("a", maxPushEndpoint), "keys": map[string]string{"p256dh": p256, "auth": auth}}, "Endpoint is too long"},
+		"empty p256dh":    {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": "", "auth": auth}}, "Push subscription keys are required"},
+		"empty auth":      {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": p256, "auth": ""}}, "Push subscription keys are required"},
+		"long p256dh":     {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": strings.Repeat("x", maxPushKey+1), "auth": auth}}, "Invalid push subscription keys"},
+		"long auth":       {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": p256, "auth": strings.Repeat("x", maxPushKey+1)}}, "Invalid push subscription keys"},
+		"whitespace keys": {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": "a b", "auth": auth}}, "Invalid push subscription keys"},
+	}
+	for name, tc := range cases {
+		res := c.send(t, "POST", "/api/push", tc.body)
+		var errResp map[string]string
+		json.NewDecoder(res.Body).Decode(&errResp)
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400", name, res.StatusCode)
+		}
+		if errResp["error"] != tc.wantErr {
+			t.Errorf("%s: error = %q, want %q", name, errResp["error"], tc.wantErr)
+		}
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", name, cc)
+		}
+	}
+
+	res := c.send(t, "DELETE", "/api/push", map[string]string{"endpoint": ""})
+	var delErr map[string]string
+	json.NewDecoder(res.Body).Decode(&delErr)
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest || delErr["error"] != "Endpoint is required" {
+		t.Errorf("DELETE empty endpoint: %d %v, want 400 Endpoint is required", res.StatusCode, delErr)
+	}
+}
+
+func TestPushLifecycleAndUserScoping(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	d := startDashboard(t, cfg, st, mcpserver.New(cfg, st, nil), NewHub())
+	u1 := d.as(t, accounts.Member)
+	u2 := d.as(t, accounts.Admin)
+
+	var state pushStateResp
+	res := u1.get(t, "/api/push", &state)
+	if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /api/push: %d %q", res.StatusCode, res.Header.Get("Cache-Control"))
+	}
+	if state.Devices != 0 || state.Key == "" || strings.Contains(state.Key, "=") {
+		t.Fatalf("bad initial push state: %+v", state)
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(state.Key); err != nil || len(b) != 65 {
+		t.Fatalf("VAPID public key invalid: len=%d err=%v", len(b), err)
+	}
+
+	// Register subscription for u1 with a custom User-Agent.
+	p256, auth := testSubKeys(t)
+	ep := "https://fcm.googleapis.com/fcm/send/shared-device"
+	req, _ := http.NewRequest("POST", d.URL+"/api/push", strings.NewReader(`{"endpoint":"`+ep+`","keys":{"p256dh":"`+p256+`","auth":"`+auth+`"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", d.URL)
+	req.Header.Set("X-CSRF-Token", u1.csrf)
+	req.Header.Set("User-Agent", "MesswaBrowser/1.0")
+	res, err := u1.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dev pushDevicesResp
+	json.NewDecoder(res.Body).Decode(&dev)
+	res.Body.Close()
+	if res.StatusCode != 200 || dev.Devices != 1 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST /api/push: %d %+v cc=%q", res.StatusCode, dev, res.Header.Get("Cache-Control"))
+	}
+	subs, _ := st.PushSubscriptions(context.Background(), u1.user.ID)
+	if len(subs) != 1 || subs[0].UserAgent != "MesswaBrowser/1.0" {
+		t.Fatalf("stored sub = %+v", subs)
+	}
+
+	// u2 cannot delete u1's endpoint.
+	res = u2.send(t, "DELETE", "/api/push", map[string]string{"endpoint": ep})
+	json.NewDecoder(res.Body).Decode(&dev)
+	res.Body.Close()
+	if res.StatusCode != 200 || dev.Devices != 0 {
+		t.Fatalf("u2 delete: %d %+v", res.StatusCode, dev)
+	}
+	u1.get(t, "/api/push", &state)
+	if state.Devices != 1 {
+		t.Fatalf("u2 deleted u1's subscription: u1 devices=%d", state.Devices)
+	}
+
+	// u2 re-subscribing the same endpoint moves ownership from u1 to u2.
+	res = u2.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": ep,
+		"keys":     map[string]string{"p256dh": p256, "auth": auth},
+	})
+	json.NewDecoder(res.Body).Decode(&dev)
+	res.Body.Close()
+	if res.StatusCode != 200 || dev.Devices != 1 {
+		t.Fatalf("u2 claim: %d %+v", res.StatusCode, dev)
+	}
+	u1.get(t, "/api/push", &state)
+	if state.Devices != 0 {
+		t.Fatalf("u1 still has moved device: %d", state.Devices)
+	}
+
+	// u2 deletes their own endpoint.
+	res = u2.send(t, "DELETE", "/api/push", map[string]string{"endpoint": ep})
+	json.NewDecoder(res.Body).Decode(&dev)
+	res.Body.Close()
+	if res.StatusCode != 200 || dev.Devices != 0 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("u2 delete own: %d %+v cc=%q", res.StatusCode, dev, res.Header.Get("Cache-Control"))
+	}
+}
+
+func TestPushTestEndpoint(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	ms := mcpserver.New(cfg, st, nil)
+
+	// Create one failed sell task so the admin has 1 open attention item.
+	now := time.Now()
+	taskID, err := st.CreateSellTask(context.Background(), store.SellTask{
+		Date:      now.Format("2006-01-02"),
+		Meal:      "lunch",
+		MinPaise:  1000,
+		MaxPaise:  4000,
+		CreatedAt: now,
+		EndsAt:    now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EndSellTask(context.Background(), taskID, store.TaskFailed, "no groups", now); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu     sync.Mutex
+		hits   = map[string]int{}
+		okBody []byte
+	)
+	pushSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		hits[r.URL.Path]++
+		if r.URL.Path == "/ok" {
+			okBody = b
+		}
+		mu.Unlock()
+		if r.URL.Path == "/gone" {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushSrv.Close()
+
+	savedClient := pushHTTPClient
+	pushHTTPClient = pushSrv.Client()
+	t.Cleanup(func() { pushHTTPClient = savedClient })
+
+	pushSrvURL, err := url.Parse(pushSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedAllowHost := allowPushHost
+	allowPushHost = func(hostPort string) bool { return hostPort == pushSrvURL.Host }
+	t.Cleanup(func() { allowPushHost = savedAllowHost })
+
+	d := startDashboard(t, cfg, st, ms, NewHub())
+	admin := d.as(t, accounts.Admin)
+
+	// With no devices, POST /api/push/test returns a JSON error.
+	res := admin.send(t, "POST", "/api/push/test", nil)
+	var errResp map[string]string
+	json.NewDecoder(res.Body).Decode(&errResp)
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest || errResp["error"] != "No devices have push turned on" || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("test push without devices: %d %v cc=%q", res.StatusCode, errResp, res.Header.Get("Cache-Control"))
+	}
+
+	// Register two HTTPS devices: one succeeds (201), one is gone (410).
+	okPriv, okP256, okRawAuth, okAuth := testSubKeyMaterial(t)
+	goneP256, goneAuth := testSubKeys(t)
+	for _, sub := range []struct{ path, p256, auth string }{
+		{"/ok", okP256, okAuth},
+		{"/gone", goneP256, goneAuth},
+	} {
+		res = admin.send(t, "POST", "/api/push", map[string]any{
+			"endpoint": pushSrv.URL + sub.path,
+			"keys":     map[string]string{"p256dh": sub.p256, "auth": sub.auth},
+		})
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("subscribe %s: %d", sub.path, res.StatusCode)
+		}
+	}
+
+	res = admin.send(t, "POST", "/api/push/test", nil)
+	var testResp pushTestResp
+	json.NewDecoder(res.Body).Decode(&testResp)
+	res.Body.Close()
+	if res.StatusCode != 200 || testResp.Sent != 1 || testResp.Pruned != 1 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST /api/push/test = %d %+v cc=%q", res.StatusCode, testResp, res.Header.Get("Cache-Control"))
+	}
+
+	// Verify decrypted test payload matches the required contract including badge.
+	mu.Lock()
+	gotBody := okBody
+	okHits, goneHits := hits["/ok"], hits["/gone"]
+	mu.Unlock()
+	if okHits != 1 || goneHits != 1 {
+		t.Fatalf("push hits: ok=%d gone=%d", okHits, goneHits)
+	}
+	plain := decryptPushBody(t, okPriv, okRawAuth, gotBody)
+	var gotMsg webpush.Message
+	if err := json.Unmarshal(plain, &gotMsg); err != nil {
+		t.Fatalf("decode test payload %q: %v", plain, err)
+	}
+	wantMsg := webpush.Message{
+		Title: "Test alert",
+		Body:  "Push works on this device.",
+		Tag:   "messwa-test",
+		URL:   "/settings.html#notify",
+		Badge: 1,
+		ID:    "test",
+	}
+	if gotMsg != wantMsg {
+		t.Fatalf("test push payload = %+v, want %+v", gotMsg, wantMsg)
+	}
+
+	// /gone was pruned so only 1 device remains.
+	var state pushStateResp
+	admin.get(t, "/api/push", &state)
+	if state.Devices != 1 {
+		t.Fatalf("devices after prune = %d, want 1", state.Devices)
+	}
+}
+
+func TestPushMultiAccountSharedVAPIDAndBrowser(t *testing.T) {
+	accounts.CheapHashing()
+	dir := t.TempDir()
+	cfg := config.Default()
+	root, err := store.Open(filepath.Join(dir, "root.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	acc, err := accounts.New(root, testSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootSrv := mcpserver.New(cfg, root, nil)
+	rootSrv.SetAccounts(acc)
+	servers := map[int64]*mcpserver.Server{}
+	lookup := func(_ context.Context, id int64) (*mcpserver.Server, error) { return servers[id], nil }
+	d := &testDash{acc: acc}
+	d.Server = httptest.NewServer(AccountHandler(cfg, rootSrv, NewHub(), acc, lookup))
+	defer d.Close()
+
+	admin := d.as(t, accounts.Admin)
+	member := d.as(t, accounts.Member)
+	for _, client := range []*testClient{admin, member} {
+		st, err := store.OpenPrivate(filepath.Join(dir, client.user.Name+".db"), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		srv := mcpserver.New(config.Default(), st, nil)
+		srv.SetAccounts(acc)
+		srv.BindAccount(client.user.ID, &testDevice{name: client.user.Name})
+		servers[client.user.ID] = srv
+	}
+
+	var sAdmin, sMember pushStateResp
+	admin.get(t, "/api/push", &sAdmin)
+	member.get(t, "/api/push", &sMember)
+	if sAdmin.Key == "" || sAdmin.Key != sMember.Key {
+		t.Fatalf("VAPID keys differ across accounts: admin=%q member=%q", sAdmin.Key, sMember.Key)
+	}
+
+	p256, auth := testSubKeys(t)
+	ep := "https://fcm.googleapis.com/fcm/send/multi-account-browser"
+	res := admin.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": ep,
+		"keys":     map[string]string{"p256dh": p256, "auth": auth},
+	})
+	res.Body.Close()
+	res = member.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": ep,
+		"keys":     map[string]string{"p256dh": p256, "auth": auth},
+	})
+	res.Body.Close()
+
+	admin.get(t, "/api/push", &sAdmin)
+	member.get(t, "/api/push", &sMember)
+	if sAdmin.Devices != 0 || sMember.Devices != 1 {
+		t.Fatalf("shared browser switch across accounts: admin=%d member=%d", sAdmin.Devices, sMember.Devices)
+	}
+}

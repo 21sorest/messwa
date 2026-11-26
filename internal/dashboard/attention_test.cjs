@@ -1,2 +1,2 @@
-const {test}=require('node:test');const assert=require('node:assert/strict');const {attentionUnseen}=require('./static/attention.js');
-test('unchanged issues do not alert again, changed issues do',()=>{const items=[{id:'refund-1'},{id:'disconnect-1'}];const seen=new Set(['refund-1']);assert.deepEqual(attentionUnseen(items,seen),[{id:'disconnect-1'}]);seen.add('disconnect-1');assert.deepEqual(attentionUnseen(items,seen),[]);assert.deepEqual(attentionUnseen([{id:'refund-2'}],seen),[{id:'refund-2'}]);});
+const {test}=require('node:test');const assert=require('node:assert/strict');const {attnHashID}=require('./static/attention.js');
+test('a push link names the item it opens',()=>{assert.equal(attnHashID('#attn-refund-12'),'refund-12');assert.equal(attnHashID('#attn-meal%7C2026-11-26'),'meal|2026-11-26');assert.equal(attnHashID('#attention-sale=4'),null);assert.equal(attnHashID(''),null);assert.equal(attnHashID('#attn-%E0%A4'),null);});

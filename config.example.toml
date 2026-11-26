@@ -78,9 +78,9 @@ listen = "127.0.0.1:8767"
 # banner or sound.
 whatsapp = false
 # Which attention kinds trigger alerts. Valid kinds: refund, blocked, schedule,
-# delivery, post, rule, whatsapp. "whatsapp" (link offline) cannot be sent over
-# a dead WhatsApp link and is left out by default.
-kinds = ["refund", "blocked", "schedule", "delivery", "post"]
+# delivery, post, rule, whatsapp. "whatsapp" (link offline) only goes out by
+# Web Push, since a dead WhatsApp link can't carry it.
+kinds = ["refund", "blocked", "schedule", "delivery", "post", "whatsapp"]
 # Quiet hours in 24-hour HH:MM local time. Non-refund alerts wait until quiet
 # hours end; refunds always go through. Leave both empty to turn quiet hours off.
 quiet_start = "00:00"
@@ -88,6 +88,17 @@ quiet_end = "07:00"
 # Maximum alert messages sent per hour per channel (1 to 60). Items appearing
 # within a short window are batched into one message.
 max_per_hour = 6
+
+[push]
+# Optional Web Push (VAPID) settings. Leave vapid_public and vapid_private
+# empty to generate a P-256 key pair once and store it in the database.
+# Keys are base64url without padding.
+# vapid_public = ""
+# vapid_private = ""
+# Contact URI sent in VAPID tokens ("mailto:..." or "https://...").
+# Replace this placeholder with your own email or HTTPS dashboard URL.
+# Apple's push service rejects localhost subjects.
+subject = "mailto:messwa@example.com"
 
 [sales]
 # The sales page measures your sales against this month's bill from the mess

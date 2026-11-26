@@ -145,7 +145,7 @@ func TestAlertSettingsAndPublicURL(t *testing.T) {
 	if c.Alerts.WhatsApp {
 		t.Fatal("alerts.whatsapp should default to false")
 	}
-	if strings.Join(c.Alerts.Kinds, ",") != "refund,blocked,schedule,delivery,post" {
+	if strings.Join(c.Alerts.Kinds, ",") != "refund,blocked,schedule,delivery,post,whatsapp" {
 		t.Fatalf("default alert kinds = %v", c.Alerts.Kinds)
 	}
 	if c.Alerts.QuietStart != "00:00" || c.Alerts.QuietEnd != "07:00" || c.Alerts.MaxPerHour != DefaultAlertsPerHour {

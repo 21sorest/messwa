@@ -150,6 +150,9 @@ func newAsset(name string, b []byte, h string) *asset {
 	if name == speculationRules {
 		a.ctype = "application/speculationrules+json"
 	}
+	if path.Ext(name) == ".webmanifest" {
+		a.ctype = "application/manifest+json"
+	}
 	if a.ctype == "" {
 		a.ctype = http.DetectContentType(b)
 	}

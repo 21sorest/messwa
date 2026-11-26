@@ -4,10 +4,16 @@
 // /api/attention. On the home page it's the Alerts widget (#attnHost); on
 // the sales page it sits under the header. It stays hidden while there are
 // none, and says how many there are with an "attention" event on document.
-// Browser alerts only fire while a dashboard tab is open.
+// Alerts come from the server as Web Push (sw.js); the bell links to the
+// Notifications card on the settings page while this device has none.
 
-function attentionUnseen(items, seen) { return items.filter((x) => !seen.has(x.id)); }
-if (typeof module !== 'undefined') module.exports = { attentionUnseen };
+// attnHashID is the item a push opened, from a "#attn-<id>" link.
+function attnHashID(hash) {
+  const m = /^#attn-(.+)$/.exec(hash || '');
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch { return null; }
+}
+if (typeof module !== 'undefined') module.exports = { attnHashID };
 
 // Each kind's tag and colour. Red needs money or a fix now; egg needs a look.
 const ATTN_KIND = {
@@ -25,10 +31,6 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   let user;
   try { user = await me(); } catch { return; }
   if (!user) return;
-  const key = 'messwa-attention-' + user.id + '-' + user.name + '-seen';
-  let memorySeen = [];
-  const readSeen = () => { try { return JSON.parse(localStorage.getItem(key)) || memorySeen; } catch { return memorySeen; } };
-  const writeSeen = (ids) => { memorySeen = ids; try { localStorage.setItem(key, JSON.stringify(ids)); } catch {} };
 
   const box = el('section', 'attn');
   box.hidden = true;
@@ -40,8 +42,10 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   const line = el('span', 'attn-line');
   line.setAttribute('role', 'status');
   text.append(line);
-  const bell = el('button', 'attn-bell');
-  bell.type = 'button';
+  const bell = el('a', 'attn-bell', 'ALERT ME');
+  bell.href = 'settings.html#notify';
+  bell.title = 'Get alerts on this device when the dashboard is closed';
+  bell.hidden = true;
   head.append(mark, text, bell);
   const list = el('div', 'attn-list');
   const more = el('button', 'attn-more');
@@ -56,22 +60,14 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   let open = false; // the folded rows are showing
   more.onclick = () => { open = !open; draw(); };
 
-  const canAlert = typeof Notification !== 'undefined';
-  function drawBell() {
-    const p = canAlert ? Notification.permission : 'denied';
-    bell.hidden = p === 'denied';
-    bell.disabled = p === 'granted';
-    bell.classList.toggle('on', p === 'granted');
-    bell.textContent = p === 'granted' ? 'ALERTS ON' : 'ALERT ME';
-    bell.title = p === 'granted'
-      ? 'This browser alerts you about new problems while a Messwa tab is open'
-      : 'Get a browser alert about new problems while a Messwa tab is open';
-  }
-  bell.onclick = async () => {
-    try { await Notification.requestPermission(); } catch { note.textContent = 'This browser can\'t show alerts.'; }
-    drawBell();
-  };
-  drawBell();
+  // The bell shows only where push works and this device isn't subscribed.
+  (async () => {
+    if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      bell.hidden = !!(reg && await reg.pushManager.getSubscription());
+    } catch { bell.hidden = false; }
+  })();
 
   const target = (item) => item.account ? 'account.html'
     : item.task ? './#attention-sale=' + item.task + (item.buyer ? '&buyer=' + encodeURIComponent(item.buyer) : '')
@@ -147,6 +143,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   function draw() {
     box.hidden = !items.length;
     document.dispatchEvent(new CustomEvent('attention', { detail: items.length }));
+    if (typeof markAttention === 'function') markAttention(items.length);
     if (!items.length) return;
     box.classList.toggle('red', items.some((x) => (ATTN_KIND[x.kind] || [])[1] === 'red'));
     line.textContent = items.length === 1 ? '1 THING NEEDS YOU' : `${items.length} THINGS NEED YOU`;
@@ -155,22 +152,6 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     const hidden = items.length - ATTN_SHOWN;
     more.hidden = hidden <= 0;
     more.textContent = open ? 'Show fewer' : `${hidden} more`;
-  }
-
-  function alertNew() {
-    const current = new Set(items.map((x) => x.id));
-    const seen = new Set(readSeen().filter((id) => current.has(id)));
-    if (canAlert && Notification.permission === 'granted') {
-      for (const item of attentionUnseen(items, seen)) {
-        try {
-          const n = new Notification(item.title, { body: [when(item), item.detail].filter(Boolean).join(' · '), tag: item.id });
-          n.onclick = () => { window.focus(); location.href = target(item); n.close(); };
-        } catch {}
-      }
-    }
-    // Everything on screen counts as seen, so granting alerts later doesn't
-    // fire one for each problem you are already looking at.
-    writeSeen([...current]);
   }
 
   let busy = false;
@@ -184,7 +165,18 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
       items = await r.json();
       note.textContent = '';
       keepScroll(draw);
-      alertNew();
+      // A tapped push lands on "#attn-<id>": go where that item's button goes.
+      const pushed = attnHashID(location.hash);
+      if (pushed !== null) {
+        history.replaceState(null, '', location.pathname + location.search);
+        const item = items.find((x) => x.id === pushed);
+        if (item) {
+          const to = target(item);
+          if (item.task && typeof openSaleBuyer === 'function') location.hash = to.slice(to.indexOf('#'));
+          else location.href = to;
+          return;
+        }
+      }
       const m = /^#attention-sale=(\d+)(?:&buyer=([^&]*))?$/.exec(location.hash);
       if (m && typeof openSaleBuyer === 'function' && typeof D !== 'undefined' && D) {
         history.replaceState(null, '', location.pathname + location.search);

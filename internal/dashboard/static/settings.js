@@ -157,6 +157,13 @@ $('saveBtn').addEventListener('click', async () => {
   }
   repaint();
 });
+// The Notifications card saves its own keys. Take them in without losing
+// edits made elsewhere on this page.
+document.addEventListener('notify-saved', (e) => {
+  D = e.detail.state;
+  for (const k of e.detail.keys) draft[k] = clone(D.values[k]);
+  repaint();
+});
 addEventListener('beforeunload', (e) => { if (changedKeys().length) e.preventDefault(); });
 
 // Toggles and pick-one groups bound straight to a key.
