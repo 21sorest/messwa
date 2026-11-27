@@ -337,6 +337,11 @@ button.chip.mess { cursor: pointer; }
   .sl { width: 46%; }
   .pips { max-width: 196px; }
   .season input[type=text] { flex-basis: 100%; }
+  /* The rows below name each meal; short meals' labels collide here. */
+  .meal span { display: none; }
+  .daybar { height: 34px; }
+  .daybar .axis, .meal { top: 2px; }
+  .ticks { top: 21px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
