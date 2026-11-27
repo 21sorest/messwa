@@ -186,7 +186,7 @@ paint(() => {
 
 // drag follows one primary press on node, with a mouse or a finger:
 // start(e) on the press (return false to ignore it), move(e) as it moves,
-// end() once when it ends however it ends.
+// end(cancelled) once when it ends however it ends.
 function drag(node, { start, move, end }) {
   node.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
@@ -199,7 +199,7 @@ function drag(node, { start, move, end }) {
       if (ev.pointerId !== e.pointerId) return;
       for (const [t, f] of [['pointermove', onMove], ['pointerup', done], ['pointercancel', done], ['lostpointercapture', done]]) node.removeEventListener(t, f);
       node.classList.remove('dragging');
-      end();
+      end(ev.type === 'pointercancel');
     };
     node.addEventListener('pointermove', onMove);
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) node.addEventListener(t, done);
@@ -216,8 +216,8 @@ function dragToReorder(chip, from) {
       const target = over && over.closest('#groups .chip.drag');
       if (target) to = Number(target.dataset.i);
     },
-    end: () => {
-      if (to === from) return;
+    end: (cancelled) => {
+      if (cancelled || to === from) return;
       const g = [...draft['sell.groups']];
       g.splice(to, 0, ...g.splice(from, 1));
       set('sell.groups', g);
@@ -331,6 +331,8 @@ function paintUPIQR() {
   if (!ok) { upiQRFor = null; return; }
   if (id === upiQRFor) return;
   upiQRFor = id;
+  // Fade the last QR so nobody scans it for the new ID.
+  qr.classList.add('stale');
   const img = new Image();
   img.onload = () => {
     if (upiQRFor !== id) return;
@@ -397,7 +399,7 @@ for (const [i, t] of TRUST_STOPS.entries()) {
   const b = el('button', '', t);
   b.type = 'button';
   b.tabIndex = -1;
-  b.addEventListener('click', () => pickTrust(i));
+  b.addEventListener('click', () => pickTrust(i, true));
   $('trustStops').append(b);
 }
 // wantName keeps stop 2 on screen while its name box is still empty. Save
@@ -410,11 +412,14 @@ onReset = (afterSave) => {
   lastName = D.values['sell.payee_name'] || lastName;
 };
 const needsName = () => wantName && !(draft['sell.payee_name'] || '').trim();
-function pickTrust(stop) {
+pending = needsName;
+// focusName moves to the name box. Only a tap on a stop's label does
+// that: arrows and drags on the slider keep focus where it is.
+function pickTrust(stop, focusName) {
   wantName = stop === 2;
   const name = (draft['sell.payee_name'] || '').trim() || lastName;
   patch(trustPatch(stop, name));
-  if (stop === 2 && !name) requestAnimationFrame(() => $('payee').focus());
+  if (focusName && stop === 2 && !name) requestAnimationFrame(() => $('payee').focus());
 }
 $('trustR').addEventListener('input', (e) => pickTrust(Number(e.target.value)));
 $('payee').addEventListener('input', () => {

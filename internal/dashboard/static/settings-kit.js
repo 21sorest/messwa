@@ -19,8 +19,10 @@ const painters = [];
 const paint = (fn) => { painters.push(fn); return fn; };
 // beforeSave returns an error to show instead of saving, or ''. onReset
 // runs after Undo and after a save, for state a page keeps beside draft.
+// pending says that state still needs a save or an Undo.
 let beforeSave = () => '';
 let onReset = () => {};
+let pending = () => false;
 let saving = false;
 
 function set(key, v) {
@@ -43,10 +45,11 @@ const changedKeys = () => (D ? Object.keys(D.values).filter((k) => !same(draft[k
 
 function paintSave() {
   const n = changedKeys().length;
-  $('save').classList.toggle('clean', !n);
-  $('saveTxt').replaceChildren(...(n ? [el('b', '', String(n)), ` unsaved change${n > 1 ? 's' : ''}`] : ['All saved']));
-  $('undo').disabled = !n || saving;
-  $('saveBtn').disabled = !n || saving;
+  const dirty = n > 0 || pending();
+  $('save').classList.toggle('clean', !dirty);
+  $('saveTxt').replaceChildren(...(n ? [el('b', '', String(n)), ` unsaved change${n > 1 ? 's' : ''}`] : [dirty ? 'Not done yet' : 'All saved']));
+  $('undo').disabled = !dirty || saving;
+  $('saveBtn').disabled = !dirty || saving;
 }
 
 function showErr(e) {
@@ -83,7 +86,7 @@ async function startSettings(url) {
     }
     repaint();
   });
-  addEventListener('beforeunload', (e) => { if (changedKeys().length) e.preventDefault(); });
+  addEventListener('beforeunload', (e) => { if (changedKeys().length || pending()) e.preventDefault(); });
   try {
     const r = await fetch(url, { cache: 'no-store' });
     if (r.status === 401) { toLogin(); return false; }

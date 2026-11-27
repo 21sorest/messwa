@@ -95,7 +95,7 @@ paint(() => {
   if (!mealInputs) {
     mealInputs = {};
     for (const name of D.meals) {
-      const row = el('label', 'time');
+      const row = el('div', 'time');
       const dot = el('span', 'dot');
       dot.style.background = MEAL_COLOR[name] || '#9aa3b5';
       // Text, not type=time: that shows 12-hour clocks in some locales,
@@ -127,7 +127,7 @@ paint(() => {
   }
   for (const [name, [a, b]] of Object.entries(mealInputs)) {
     const t = times[name] || { starts: '', ends: '' };
-    if (document.activeElement !== a) a.value = t.starts;
+    if (document.activeElement !== a) { a.value = t.starts; a.classList.remove('red'); }
     if (document.activeElement !== b) b.value = t.ends;
     if (document.activeElement !== b) b.classList.toggle('red', !!t.starts && clock(t.ends) <= clock(t.starts));
   }
