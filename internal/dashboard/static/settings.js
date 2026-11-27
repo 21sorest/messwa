@@ -49,8 +49,15 @@ for (const b of document.querySelectorAll('.blank[data-pick]')) {
   // already did on pointerdown, so remember that and don't reopen.
   let wasOpen = false;
   b.addEventListener('pointerdown', () => { wasOpen = pop.matches(':popover-open') && pop.from === b; });
-  b.addEventListener('click', () => {
-    if (wasOpen) { wasOpen = false; if (pop.matches(':popover-open')) pop.hidePopover(); return; }
+  b.addEventListener('pointercancel', () => { wasOpen = false; });
+  b.addEventListener('click', (e) => {
+    // A key press has no pointerdown, and the picker is still open then.
+    const open = e.detail > 0 ? wasOpen : pop.matches(':popover-open') && pop.from === b;
+    wasOpen = false;
+    if (open) { if (pop.matches(':popover-open')) pop.hidePopover(); return; }
+    // Two blanks share the payment picker; the browser can merge its
+    // close and reopen into one toggle, so let the other blank go here.
+    if (pop.from && pop.from !== b) pop.from.setAttribute('aria-expanded', 'false');
     pop.from = b;
     pop.setAttribute('aria-label', b.getAttribute('aria-label') || pop.querySelector('.pop-h')?.firstChild?.textContent || b.textContent);
     pop.showPopover();
@@ -71,14 +78,11 @@ for (const pop of document.querySelectorAll('.pop')) {
     // keeps the focus it moved to.
     const a = document.activeElement;
     if (!a || a === document.body || pop.contains(a)) b.focus({ preventScroll: true });
-    pickerClosed(pop);
   });
 }
 const replace = () => { const p = document.querySelector('.pop:popover-open'); if (p) place(p); };
 addEventListener('resize', replace);
 addEventListener('scroll', replace, { passive: true });
-// pickerClosed lets a picker tidy up after it closes; see the trust slider.
-let pickerClosed = () => {};
 
 // fillBlank sets a blank's words and marks it changed since the last save.
 function fillBlank(id, text, keys) {
@@ -282,7 +286,7 @@ for (const [key, id] of [['sell.buyers', 'bBuyers'], ['sell.handoff', 'bHandoff'
 // ---------- haggle: a sparkline of the price ----------
 
 function spark(smart) {
-  const svg = svgNode('svg', { viewBox: '0 0 120 36', class: 'spark' + (smart ? ' smart' : '') });
+  const svg = svgNode('svg', { viewBox: '0 0 120 36', class: 'hspark' + (smart ? ' smart' : '') });
   svg.append(svgNode('line', { x1: 0, x2: 120, y1: 33, y2: 33, class: 'floor' }));
   if (smart) svg.append(svgNode('rect', { x: 80, y: 0, width: 40, height: 36, class: 'late' }));
   svg.append(svgNode('path', { d: sparkPath(haggleLine(smart), 120, 34), class: 'line', pathLength: 100 }));
@@ -397,12 +401,15 @@ for (const [i, t] of TRUST_STOPS.entries()) {
   $('trustStops').append(b);
 }
 // wantName keeps stop 2 on screen while its name box is still empty. Save
-// refuses that state, Undo and Save clear it, and so does closing the
-// picker with no name typed.
+// refuses that state, and Undo or another stop clears it. A save that
+// finishes keeps it: Save refused it unless a name was set, so if it is
+// set now it was picked while the save was on its way.
 let wantName = false;
-onReset = () => { wantName = false; lastName = D.values['sell.payee_name'] || ''; };
+onReset = (afterSave) => {
+  if (!afterSave) wantName = false;
+  lastName = D.values['sell.payee_name'] || lastName;
+};
 const needsName = () => wantName && !(draft['sell.payee_name'] || '').trim();
-pickerClosed = (pop) => { if (pop.id === 'pop-paid' && needsName()) { wantName = false; repaint(); } };
 function pickTrust(stop) {
   wantName = stop === 2;
   const name = (draft['sell.payee_name'] || '').trim() || lastName;
@@ -429,6 +436,7 @@ paint(() => {
   for (const s2 of document.querySelectorAll('.shield, .shield-b')) s2.dataset.level = String(shown);
   $('bTrust').setAttribute('aria-label', `Payment checks: ${s === null ? 'custom' : TRUST_STOPS[shown]}`);
   $('bTrust').classList.toggle('dirty', ['sell.accept_unreadable_payments', 'sell.payee_name'].some((k) => !same(draft[k], D.values[k])));
+  $('bTrust').classList.toggle('warn', needsName());
   const shots = !!draft['sell.accept_payment_images'];
   let note = '';
   if (shots && !D.reads_screenshots) note = "This server can't read screenshots yet, so any image counts.";
@@ -605,6 +613,7 @@ function paintChecks() {
     return b;
   });
   $('msgPreview').replaceChildren(...(bubs.length ? bubs : [el('div', 'bub me ghost', '(nothing)')]));
+  if ($('msgReset')) $('msgReset').hidden = !ownMsgs()[msgCur];
   paintMsgList();
 }
 
@@ -630,12 +639,12 @@ function paintMsgEditor() {
 
   const head = el('div', 'msg-head');
   head.append(el('div', 'msg-title', slot.name), el('span', 'sp'));
-  if (own) {
-    const reset = el('button', 'btn small tiny', 'Reset');
-    reset.type = 'button';
-    reset.addEventListener('click', () => { msgShown = 0; setVariants(msgCur, null); });
-    head.append(reset);
-  }
+  const reset = el('button', 'btn small tiny', 'Reset');
+  reset.type = 'button';
+  reset.id = 'msgReset';
+  reset.hidden = !own;
+  reset.addEventListener('click', () => { msgShown = 0; setVariants(msgCur, null); });
+  head.append(reset);
 
   // Chips: tap one to put it where the caret is. A star means the message
   // needs it. [ ] wraps the picked text so it drops out when it's empty.

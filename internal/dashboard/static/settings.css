@@ -79,11 +79,11 @@
 
 /* ---------- haggle sparkline ---------- */
 
-.spark { width: 96px; height: 36px; overflow: visible; }
-.spark .floor { stroke: color-mix(in srgb, var(--calm-bad) 55%, transparent); stroke-width: 1; stroke-dasharray: 2 3; }
-.spark .late { fill: color-mix(in srgb, var(--calm-accent) 10%, transparent); }
-.spark .line { fill: none; stroke: var(--calm-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 100; }
-.opt[aria-checked="true"] .spark .line { stroke: var(--calm-accent); animation: draw 1.1s ease-out; }
+.hspark { width: 96px; height: 36px; overflow: visible; }
+.hspark .floor { stroke: color-mix(in srgb, var(--calm-bad) 55%, transparent); stroke-width: 1; stroke-dasharray: 2 3; }
+.hspark .late { fill: color-mix(in srgb, var(--calm-accent) 10%, transparent); }
+.hspark .line { fill: none; stroke: var(--calm-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 100; }
+.opt[aria-checked="true"] .hspark .line { stroke: var(--calm-accent); animation: draw 1.1s ease-out; }
 @keyframes draw { from { stroke-dashoffset: 100; } }
 
 /* ---------- offer goes up: time strip ---------- */
@@ -109,6 +109,7 @@
 .upi-row { display: flex; flex-direction: column; gap: 8px; }
 .upi { display: flex; gap: 6px; align-items: center; }
 .upi-in { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 9px; background: var(--calm-bg); border: 1px solid var(--calm-line); color: var(--calm-text); font: 13px var(--sans); outline: none; }
+.trust-ctl .upi-in { flex: none; }
 .upi-in:focus { border-color: color-mix(in srgb, var(--calm-accent) 60%, transparent); }
 .upi-err { color: var(--calm-bad); font-size: 11.5px; }
 .upi-err:empty { display: none; }
@@ -173,7 +174,7 @@
 /* ---------- groups ---------- */
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 9px; background: var(--calm-2); border: 1px solid var(--calm-line); font-size: 13px; color: var(--calm-text); }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; padding: 4px 10px; overflow-wrap: anywhere; border-radius: 9px; background: var(--calm-2); border: 1px solid var(--calm-line); font-size: 13px; color: var(--calm-text); }
 .chip .n { font: var(--w-med) var(--t-xs) var(--sans); color: var(--calm-accent); }
 .chip .x { border: 0; background: none; padding: 0 0 0 2px; color: var(--calm-dim); cursor: pointer; font-size: 12px; }
 .chip .x:hover { color: var(--calm-bad); }
@@ -291,7 +292,7 @@ button.chip { font: inherit; font-size: 13px; cursor: pointer; }
 /* ---------- admin: calendar ---------- */
 
 .daybar { position: relative; height: 46px; margin-top: 4px; }
-.daybar .axis { position: absolute; left: 0; right: 0; top: 14px; height: 16px; border-radius: 6px; background: var(--calm-bg); border: 1px solid var(--calm-line); }
+.daybar .axis { position: absolute; left: 0; right: 0; top: 14px; margin-top: 0; height: 16px; border-radius: 6px; background: var(--calm-bg); border: 1px solid var(--calm-line); }
 .meal { position: absolute; top: 14px; height: 16px; border-radius: 5px; }
 .meal span { position: absolute; top: -14px; left: 50%; transform: translateX(-50%); font: var(--w-med) var(--t-xs) var(--sans); white-space: nowrap; }
 .ticks { position: absolute; left: 0; right: 0; top: 33px; display: flex; justify-content: space-between; font: var(--w-med) var(--t-xs) var(--sans); color: var(--calm-dim); }
@@ -346,7 +347,7 @@ button.chip.mess { cursor: pointer; }
 
 @media (prefers-reduced-motion: reduce) {
   .sink-col { animation: none; transform: none; }
-  .opt[aria-checked="true"] .spark .line { animation: none; }
+  .opt[aria-checked="true"] .hspark .line { animation: none; }
   .pop:popover-open { animation: none; }
   .sh-fill, .strip-live, .strip-knob, .blank, .tg, .tg::after, .adv > summary::before, #repostBody { transition: none; }
 }

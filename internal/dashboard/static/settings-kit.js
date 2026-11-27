@@ -52,6 +52,8 @@ function paintSave() {
 function showErr(e) {
   $('err').textContent = e ? e.message || String(e) : '';
   $('err').hidden = !e;
+  // The save bar sticks, so Save can be far from the message.
+  if (e) $('err').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
 }
 
 // startSettings loads url and wires Save and Undo to it.
@@ -72,7 +74,7 @@ async function startSettings(url) {
       const later = Object.keys(draft).filter((k) => !same(draft[k], sent[k]));
       const keep = Object.fromEntries(later.map((k) => [k, draft[k]]));
       draft = Object.assign(clone(D.values), keep);
-      onReset();
+      onReset(true);
       showErr();
     } catch (e) {
       showErr(e);
