@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -36,8 +37,9 @@ func (s *Server) SaveSettings(ctx context.Context, all config.Settings, by int64
 }
 
 // SaveSettingsOnly replaces the saved settings that owns claims with set,
-// keeping every other saved key. Every key in set must be one owns claims.
-// Nothing changes when the merged settings fail validation.
+// keeping every other saved key that still fits config.toml and dropping any
+// stale ones. Every key in set must be one owns claims. Nothing changes when
+// the merged settings fail validation.
 func (s *Server) SaveSettingsOnly(ctx context.Context, set config.Settings, owns func(key string) bool, by int64) error {
 	if s.st == nil {
 		return errors.New("no database")
@@ -53,16 +55,34 @@ func (s *Server) SaveSettingsOnly(ctx context.Context, set config.Settings, owns
 	if err != nil {
 		return err
 	}
-	merged := make(config.Settings, len(saved)+len(set))
+	unowned := make(config.Settings, len(saved))
 	for k, v := range saved {
 		if !owns(k) {
-			merged[k] = v
+			unowned[k] = v
 		}
+	}
+	var skipped map[string]error
+	if len(unowned) > 0 {
+		base := *s.cfg.File()
+		skipped = base.ApplySaved(unowned)
+	}
+	merged := make(config.Settings, len(unowned)-len(skipped)+len(set))
+	for k, v := range unowned {
+		if skipped[k] != nil {
+			continue
+		}
+		merged[k] = v
 	}
 	for k, v := range set {
 		merged[k] = v
 	}
-	return s.saveSettingsLocked(ctx, merged, by)
+	if err := s.saveSettingsLocked(ctx, merged, by); err != nil {
+		return err
+	}
+	for k, err := range skipped {
+		slog.Warn("dropping a setting saved on the dashboard; it no longer fits config.toml", "key", k, "err", err)
+	}
+	return nil
 }
 
 func (s *Server) saveSettingsLocked(ctx context.Context, all config.Settings, by int64) error {

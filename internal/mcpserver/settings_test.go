@@ -156,3 +156,66 @@ func TestSaveSettingsOnly(t *testing.T) {
 		t.Fatalf("after shared clear = %v", saved)
 	}
 }
+
+func TestSaveSettingsOnlyDropsStaleUnowned(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Seed the store with a valid unowned key and two stale unowned keys:
+	// a group_count above the configured groups and an unknown key.
+	if err := st.SaveSettings(ctx, map[string]json.RawMessage{
+		"sell.show_price":  json.RawMessage(`false`),
+		"sell.group_count": json.RawMessage(`3`),
+		"old.key":          json.RawMessage(`1`),
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Groups = []string{"a@g.us"}
+	initial, _, err := st.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ApplySaved(initial)
+	s := New(cfg, st, nil)
+
+	owns := func(k string) bool { return k == "dedupe.window" }
+
+	// An invalid owned key must still be refused without mutating the store.
+	if err := s.SaveSettingsOnly(ctx, config.Settings{"dedupe.window": json.RawMessage(`1`)}, owns, 1); err == nil {
+		t.Fatal("bad owned key succeeded")
+	}
+	saved, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := saved["sell.group_count"]; !ok {
+		t.Fatalf("failed save mutated store: %v", saved)
+	}
+
+	// A valid owned key saves, keeps valid unowned keys, and drops stale ones.
+	if err := s.SaveSettingsOnly(ctx, config.Settings{"dedupe.window": json.RawMessage(`7200`)}, owns, 1); err != nil {
+		t.Fatalf("SaveSettingsOnly with stale unowned keys failed: %v", err)
+	}
+	saved, err = s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved["dedupe.window"]) != "7200" || string(saved["sell.show_price"]) != "false" {
+		t.Fatalf("saved = %v", saved)
+	}
+	if _, ok := saved["sell.group_count"]; ok {
+		t.Fatalf("stale sell.group_count kept: %v", saved)
+	}
+	if _, ok := saved["old.key"]; ok {
+		t.Fatalf("stale unknown key kept: %v", saved)
+	}
+	if cfg.Live().Dedupe.Window.Seconds() != 7200 || cfg.Live().Sell.ShowPrice || cfg.Live().Sell.GroupCount != 0 {
+		t.Fatalf("live config = %+v", cfg.Live())
+	}
+}
