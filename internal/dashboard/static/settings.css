@@ -22,6 +22,9 @@
 .lib { padding: 22px 22px 24px; }
 .lib-s { margin: 0; font-size: 20px; line-height: 1.95; color: var(--calm-muted); text-wrap: pretty; }
 .nb { white-space: nowrap; }
+/* A long blank, like a long group name, still wraps inside the card. */
+.nb .blank { white-space: normal; overflow-wrap: anywhere; }
+#notifyHost:empty { display: none; }
 .blank {
   display: inline; padding: 1px 9px 2px; margin: 0 1px; border: 0; border-radius: 9px; cursor: pointer;
   font: inherit; font-weight: var(--w-med); color: var(--calm-text); line-height: 1.5;
@@ -52,7 +55,7 @@
 .pop::backdrop { background: transparent; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 .pop-h { display: flex; align-items: center; gap: 8px; font: var(--w-med) var(--t-xs) var(--sans); color: var(--calm-muted); }
-.pop-h.sm { font-size: 8.5px; }
+.pop-h.sm { font-size: var(--t-xs); }
 .pop-h .val { min-width: 0; text-transform: none; font: 700 13px var(--sans); color: var(--calm-accent); }
 
 .opts { display: flex; flex-direction: column; gap: 6px; }
@@ -209,6 +212,7 @@ button.chip { font: inherit; font-size: 13px; cursor: pointer; }
 .sl input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; width: 100%; height: 6px; border-radius: 99px; background: var(--calm-bg); border: 1px solid var(--calm-line); outline: none; }
 .sl input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--calm-accent); cursor: pointer; }
 .sl input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--calm-accent); cursor: pointer; }
+.sl input[type=range]:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--calm-accent) 40%, transparent); }
 .val { min-width: 36px; text-align: right; font: var(--w-med) var(--t-xs) var(--sans); color: var(--calm-accent); }
 .step { display: inline-flex; align-items: center; border: 1px solid var(--calm-line); border-radius: 9px; overflow: hidden; background: var(--calm-2); flex: none; }
 .step button { width: 28px; height: 28px; border: 0; background: none; cursor: pointer; color: var(--calm-muted); font-size: 15px; }
@@ -339,5 +343,5 @@ button.chip.mess { cursor: pointer; }
   .sink-col { animation: none; transform: none; }
   .opt[aria-checked="true"] .spark .line { animation: none; }
   .pop:popover-open { animation: none; }
-  .sh-fill, .strip-live, .strip-knob, .blank { transition: none; }
+  .sh-fill, .strip-live, .strip-knob, .blank, .tg, .tg::after, .adv > summary::before, #repostBody { transition: none; }
 }

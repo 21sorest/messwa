@@ -56,6 +56,7 @@ test('groups blank', () => {
   assert.equal(L.groupsWords({ 'sell.group_count': 0, 'sell.groups': ['a'] }, ['Hostel 5']), 'Hostel 5');
   assert.equal(L.groupsWords({ 'sell.group_count': 0, 'sell.groups': ['a', 'b', 'c'] }, ['A', 'B', 'C']), '3 groups');
   assert.equal(L.groupsWords({ 'sell.group_count': 2, 'sell.groups': [] }, ['A', 'B', 'C']), '2 groups');
+  assert.equal(L.groupsWords({ 'sell.group_count': 1, 'sell.groups': [] }, ['A', 'B']), '1 group');
 });
 
 test('insert token and wrap optional', () => {
@@ -65,6 +66,8 @@ test('insert token and wrap optional', () => {
   assert.deepEqual(L.wrapOptional('its', 3, 3), { text: 'its[]', caret: 4 });
   // Inside an open [ it does nothing, so [ ] never nests.
   assert.equal(L.wrapOptional('a [b c', 4, 5).text, 'a [b c');
+  // Nor around text that already has a bracket.
+  assert.equal(L.wrapOptional('its {price}[, for {day}]', 0, 24).text, 'its {price}[, for {day}]');
 });
 
 test('variant checks keep required and optional rules', () => {

@@ -19,42 +19,66 @@ bindToggles();
 
 // Each blank opens its picker under it. On a phone CSS turns the picker
 // into a sheet at the bottom, so place() leaves it alone there.
-let openBlank = null;
+// Each picker remembers the blank that opened it (pop.from), so closing
+// one picker while another opens can't mix them up.
 const narrow = () => matchMedia('(max-width: 560px)').matches;
-function place(pop, blank) {
-  if (narrow()) { pop.style.left = pop.style.top = ''; return; }
+function place(pop) {
+  const blank = pop.from;
+  if (narrow() || !blank) { pop.style.left = pop.style.top = ''; return; }
   const r = blank.getBoundingClientRect();
   const w = pop.offsetWidth;
+  const h = pop.offsetHeight;
   pop.style.left = `${Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2))}px`;
   const below = r.bottom + 8;
-  pop.style.top = `${below + pop.offsetHeight > innerHeight - 12 ? Math.max(12, r.top - pop.offsetHeight - 8) : below}px`;
+  const top = below + h <= innerHeight - 12 ? below : r.top - h - 8;
+  pop.style.top = `${Math.max(12, Math.min(innerHeight - h - 12, top))}px`;
 }
+// The control a picker focuses when it opens: the picked choice, else
+// the first control that is showing.
+function firstControl(pop, blank) {
+  if (blank.id === 'bTrust') return $('trustR');
+  return pop.querySelector('[aria-checked="true"]')
+    || [...pop.querySelectorAll('[role=slider], input, button')].find((x) => x.getClientRects().length);
+}
+const sizes = new ResizeObserver((es) => { for (const e of es) if (e.target.matches(':popover-open')) place(e.target); });
 for (const b of document.querySelectorAll('.blank[data-pick]')) {
   const pop = $(`pop-${b.dataset.pick}`);
   b.setAttribute('aria-haspopup', 'dialog');
   b.setAttribute('aria-expanded', 'false');
+  // A click on the blank of the open picker closes it: light dismiss
+  // already did on pointerdown, so remember that and don't reopen.
+  let wasOpen = false;
+  b.addEventListener('pointerdown', () => { wasOpen = pop.matches(':popover-open') && pop.from === b; });
   b.addEventListener('click', () => {
-    openBlank = b;
+    if (wasOpen) { wasOpen = false; if (pop.matches(':popover-open')) pop.hidePopover(); return; }
+    pop.from = b;
+    pop.setAttribute('aria-label', b.getAttribute('aria-label') || pop.querySelector('.pop-h')?.firstChild?.textContent || b.textContent);
     pop.showPopover();
+    place(pop);
+    b.setAttribute('aria-expanded', 'true');
+    firstControl(pop, b)?.focus({ preventScroll: true });
   });
 }
 for (const pop of document.querySelectorAll('.pop')) {
   pop.setAttribute('role', 'dialog');
+  sizes.observe(pop);
   pop.addEventListener('toggle', (e) => {
-    const open = e.newState === 'open';
-    for (const b of document.querySelectorAll(`.blank[data-pick="${pop.id.slice(4)}"]`)) b.setAttribute('aria-expanded', String(open && b === openBlank));
-    if (open && openBlank) {
-      place(pop, openBlank);
-      pop.querySelector('[aria-checked="true"], input, button')?.focus({ preventScroll: true });
-    } else if (!open && openBlank) {
-      openBlank.focus({ preventScroll: true });
-      openBlank = null;
-    }
+    if (e.newState === 'open' || !pop.from) return;
+    const b = pop.from;
+    pop.from = null;
+    b.setAttribute('aria-expanded', 'false');
+    // Give focus back only when it was in the picker; a click elsewhere
+    // keeps the focus it moved to.
+    const a = document.activeElement;
+    if (!a || a === document.body || pop.contains(a)) b.focus({ preventScroll: true });
+    pickerClosed(pop);
   });
 }
-const replace = () => { const p = document.querySelector('.pop:popover-open'); if (p && openBlank) place(p, openBlank); };
+const replace = () => { const p = document.querySelector('.pop:popover-open'); if (p) place(p); };
 addEventListener('resize', replace);
 addEventListener('scroll', replace, { passive: true });
+// pickerClosed lets a picker tidy up after it closes; see the trust slider.
+let pickerClosed = () => {};
 
 // fillBlank sets a blank's words and marks it changed since the last save.
 function fillBlank(id, text, keys) {
@@ -71,7 +95,23 @@ function radio(box, choices, get, pick) {
     box.append(b);
     return b;
   });
-  paint(() => { for (const b of bs) b.setAttribute('aria-checked', String(b.dataset.v === String(get()))); });
+  paint(() => {
+    for (const b of bs) {
+      const on = b.dataset.v === String(get());
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+  });
+  // Arrow keys move between the choices and pick, as in a radio group.
+  box.addEventListener('keydown', (e) => {
+    const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const i = bs.indexOf(e.target.closest('.opt'));
+    if (!d || i < 0) return;
+    e.preventDefault();
+    const n = bs[(i + d + bs.length) % bs.length];
+    n.click();
+    n.focus();
+  });
   return bs;
 }
 
@@ -91,10 +131,14 @@ paint(() => $('bGroups').classList.toggle('warn', !draft['sell.group_count'] && 
 // config.toml's groups.
 const modes = [
   opt('', 'Pick', '', () => { if (byCount()) { draft['sell.groups'] = D.groups.slice(0, draft['sell.group_count']).map((g) => g.jid); set('sell.group_count', 0); } }),
-  opt('', 'First N', '', () => { if (!byCount()) { draft['sell.groups'] = []; set('sell.group_count', 1); } }),
+  opt('', 'First N', '', () => { if (!byCount() && D.groups.length) { draft['sell.groups'] = []; set('sell.group_count', 1); } }),
 ];
 $('groupMode').append(...modes);
-paint(() => { modes[0].setAttribute('aria-checked', String(!byCount())); modes[1].setAttribute('aria-checked', String(byCount())); });
+paint(() => {
+  modes[0].setAttribute('aria-checked', String(!byCount()));
+  modes[1].setAttribute('aria-checked', String(byCount()));
+  modes[1].disabled = !D.groups.length;
+});
 
 paint(() => {
   const box = $('groups');
@@ -103,6 +147,7 @@ paint(() => {
     box.replaceChildren(...D.groups.map((g, i) => {
       const c = el('button', 'chip' + (i < n ? '' : ' off'));
       c.type = 'button';
+      c.setAttribute('aria-pressed', String(i < n));
       if (i < n) c.append(el('span', 'n', String(i + 1)));
       c.append(g.name || g.jid);
       c.addEventListener('click', () => set('sell.group_count', i + 1));
@@ -135,32 +180,44 @@ paint(() => {
   box.replaceChildren(...chips);
 });
 
-// dragToReorder lets a picked group's chip be dragged along the row, with a
-// mouse or a finger.
-function dragToReorder(chip, from) {
-  chip.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.x')) return;
+// drag follows one primary press on node, with a mouse or a finger:
+// start(e) on the press (return false to ignore it), move(e) as it moves,
+// end() once when it ends however it ends.
+function drag(node, { start, move, end }) {
+  node.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (start(e) === false) return;
     e.preventDefault();
-    chip.setPointerCapture(e.pointerId);
-    chip.classList.add('dragging');
-    let to = from;
-    const move = (ev) => {
+    node.setPointerCapture(e.pointerId);
+    node.classList.add('dragging');
+    const onMove = (ev) => { if (ev.pointerId === e.pointerId) move(ev); };
+    const done = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      for (const [t, f] of [['pointermove', onMove], ['pointerup', done], ['pointercancel', done], ['lostpointercapture', done]]) node.removeEventListener(t, f);
+      node.classList.remove('dragging');
+      end();
+    };
+    node.addEventListener('pointermove', onMove);
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) node.addEventListener(t, done);
+  });
+}
+
+// dragToReorder lets a picked group's chip be dragged along the row.
+function dragToReorder(chip, from) {
+  let to = from;
+  drag(chip, {
+    start: (e) => { if (e.target.closest('.x')) return false; to = from; return true; },
+    move: (ev) => {
       const over = document.elementFromPoint(ev.clientX, ev.clientY);
       const target = over && over.closest('#groups .chip.drag');
       if (target) to = Number(target.dataset.i);
-    };
-    const up = () => {
-      chip.removeEventListener('pointermove', move);
-      chip.classList.remove('dragging');
-      if (to !== from) {
-        const g = [...draft['sell.groups']];
-        g.splice(to, 0, ...g.splice(from, 1));
-        set('sell.groups', g);
-      }
-    };
-    chip.addEventListener('pointermove', move);
-    chip.addEventListener('pointerup', up, { once: true });
-    chip.addEventListener('pointercancel', up, { once: true });
+    },
+    end: () => {
+      if (to === from) return;
+      const g = [...draft['sell.groups']];
+      g.splice(to, 0, ...g.splice(from, 1));
+      set('sell.groups', g);
+    },
   });
 }
 
@@ -199,17 +256,7 @@ paint(() => {
     const r = strip.getBoundingClientRect();
     set('sell.list_at', listAtFromFrac((e.clientX - r.left) / r.width));
   };
-  strip.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    strip.setPointerCapture(e.pointerId);
-    strip.classList.add('dragging');
-    at(e);
-    const move = (ev) => at(ev);
-    strip.addEventListener('pointermove', move);
-    const up = () => { strip.removeEventListener('pointermove', move); strip.classList.remove('dragging'); };
-    strip.addEventListener('pointerup', up, { once: true });
-    strip.addEventListener('pointercancel', up, { once: true });
-  });
+  drag(strip, { start: (e) => { strip.focus({ preventScroll: true }); at(e); }, move: at, end: () => {} });
   strip.addEventListener('keydown', (e) => {
     const d = { ArrowLeft: -300, ArrowDown: -300, ArrowRight: 300, ArrowUp: 300 }[e.key];
     if (e.key === 'Home') set('sell.list_at', LIST_AT_MIN);
@@ -228,7 +275,7 @@ const WORDS = {
 };
 for (const [key, id] of [['sell.buyers', 'bBuyers'], ['sell.handoff', 'bHandoff']]) {
   radio(document.querySelector(`.opts[data-key="${key}"]`), WORDS[key].map(([v, w, sub]) => [v, cap(w), sub]),
-    () => draft[key], (v) => { set(key, v); document.querySelector('.pop:popover-open')?.hidePopover(); });
+    () => draft[key], (v) => set(key, v));
   paint(() => fillBlank(id, (WORDS[key].find(([v]) => v === draft[key]) || [, draft[key]])[1], [key]));
 }
 
@@ -295,8 +342,14 @@ function paintUPIQR() {
   };
   img.src = `api/upi-qr-preview?upi=${encodeURIComponent(id)}&amount=50`;
 }
-upi.addEventListener('input', () => { clearTimeout(upiQRTimer); upiQRTimer = setTimeout(paintUPIQR, 250); });
-paint(() => { clearTimeout(upiQRTimer); upiQRTimer = setTimeout(paintUPIQR, 250); });
+// The QR is drawn only while UPI is picked, so WhatsApp Pay users don't
+// fetch it.
+const queueUPIQR = () => {
+  clearTimeout(upiQRTimer);
+  if (draft['sell.accept_payment_images']) upiQRTimer = setTimeout(paintUPIQR, 250);
+};
+upi.addEventListener('input', queueUPIQR);
+paint(queueUPIQR);
 $('upiPick').addEventListener('click', () => $('upiFile').click());
 $('upiFile').addEventListener('change', async () => {
   const file = $('upiFile').files[0];
@@ -312,31 +365,30 @@ $('upiFile').addEventListener('change', async () => {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     set('sell.upi', data.upi);
-    showErr();
+    $('upiCap').textContent = '';
   } catch (e) {
-    showErr(e);
+    // Shown next to the field: #err sits behind the open picker.
+    $('upiCap').textContent = e.message || String(e);
   } finally {
     $('upiPick').disabled = false;
   }
 });
 
 // The trust slider: three stops over accept_unreadable_payments and
-// payee_name (see trustStop). A saved mix that is no stop shows the
-// nearest one and stays as it is until the slider moves.
+// payee_name (see trustStop). A saved mix that is no stop shows stop 0,
+// with a note, and stays as it is until the slider moves.
 let lastName = '';
-function shield() {
+function shield(clipId) {
   const svg = svgNode('svg', { viewBox: '0 0 40 46' });
   const d = 'M20 2 37 8v13c0 11-7.5 19.5-17 23C10.5 40.5 3 32 3 21V8Z';
-  const clip = svgNode('clipPath', { id: 'shieldClip' });
+  const clip = svgNode('clipPath', { id: clipId });
   clip.append(svgNode('path', { d }));
-  const fill = svgNode('rect', { x: 0, y: 0, width: 40, height: 46, class: 'sh-fill', 'clip-path': 'url(#shieldClip)' });
+  const fill = svgNode('rect', { x: 0, y: 0, width: 40, height: 46, class: 'sh-fill', 'clip-path': `url(#${clipId})` });
   svg.append(clip, fill, svgNode('path', { d, class: 'sh-edge' }), svgNode('path', { d: 'M13 23l5 5 9-10', class: 'sh-tick' }));
   return svg;
 }
-$('shield').append(shield());
-$('bTrust').append(shield());
-$('bTrust').querySelector('clipPath').id = 'shieldClip2';
-$('bTrust').querySelector('.sh-fill').setAttribute('clip-path', 'url(#shieldClip2)');
+$('shield').append(shield('shieldClip'));
+$('bTrust').append(shield('shieldClip2'));
 for (const [i, t] of TRUST_STOPS.entries()) {
   const b = el('button', '', t);
   b.type = 'button';
@@ -344,8 +396,13 @@ for (const [i, t] of TRUST_STOPS.entries()) {
   b.addEventListener('click', () => pickTrust(i));
   $('trustStops').append(b);
 }
-// wantName keeps stop 2 on screen while its name box is still empty.
+// wantName keeps stop 2 on screen while its name box is still empty. Save
+// refuses that state, Undo and Save clear it, and so does closing the
+// picker with no name typed.
 let wantName = false;
+onReset = () => { wantName = false; lastName = D.values['sell.payee_name'] || ''; };
+const needsName = () => wantName && !(draft['sell.payee_name'] || '').trim();
+pickerClosed = (pop) => { if (pop.id === 'pop-paid' && needsName()) { wantName = false; repaint(); } };
 function pickTrust(stop) {
   wantName = stop === 2;
   const name = (draft['sell.payee_name'] || '').trim() || lastName;
@@ -370,12 +427,13 @@ paint(() => {
   $('payee').hidden = shown !== 2;
   if (document.activeElement !== $('payee')) $('payee').value = draft['sell.payee_name'] || '';
   for (const s2 of document.querySelectorAll('.shield, .shield-b')) s2.dataset.level = String(shown);
-  $('bTrust').title = TRUST_STOPS[shown];
+  $('bTrust').setAttribute('aria-label', `Payment checks: ${s === null ? 'custom' : TRUST_STOPS[shown]}`);
   $('bTrust').classList.toggle('dirty', ['sell.accept_unreadable_payments', 'sell.payee_name'].some((k) => !same(draft[k], D.values[k])));
   const shots = !!draft['sell.accept_payment_images'];
   let note = '';
-  if (s === null) note = 'Blank WhatsApp Pay notices count, and screenshots must show your name.';
-  else if (shots && !D.reads_screenshots && shown > 0) note = "This server can't read screenshots yet, so any image counts.";
+  if (shots && !D.reads_screenshots) note = "This server can't read screenshots yet, so any image counts.";
+  else if (s === null) note = 'Blank WhatsApp Pay notices count, and screenshots must show your name.';
+  else if (needsName()) note = 'Type the name your UPI app shows for you.';
   else if (!shots && shown === 2) note = 'The name check is for UPI screenshots.';
   else if (shown === 0) note = 'Check your UPI app after each sale.';
   $('trustNote').textContent = note;
@@ -386,6 +444,7 @@ paint(() => {
 paint(() => {
   fillBlank('bRepost', draft['sell.repost'] ? 'when my post gets buried' : 'never', ['sell.repost', 'sell.repost_messages', 'sell.repost_listings', 'sell.max_reposts']);
   $('repostBody').classList.toggle('dimmed', !draft['sell.repost']);
+  $('repostBody').inert = !draft['sell.repost'];
   $('sink').classList.toggle('still', !draft['sell.repost']);
 });
 
@@ -428,7 +487,7 @@ const pips = Array.from({ length: 20 }, (_, i) => {
 });
 paint(() => {
   const n = draft['sell.max_reposts'];
-  pips.forEach((p, i) => p.classList.toggle('on', i < n));
+  pips.forEach((p, i) => { p.classList.toggle('on', i < n); p.setAttribute('aria-pressed', String(i < n)); });
   $('maxV').textContent = String(n);
 });
 
@@ -500,6 +559,7 @@ function slotErrors(id) {
   return vs.flatMap((parts) => check(slotOf(id), parts));
 }
 beforeSave = () => {
+  if (needsName()) return 'Type your banking name for "Check name too", or pick another check.';
   const bad = W() ? W().slots.filter((s) => slotErrors(s.id).length).map((s) => s.name) : [];
   return bad.length ? `Fix the messages marked in red first: ${bad.join(', ')}` : '';
 };
@@ -676,8 +736,9 @@ paint(() => {
   $('main').hidden = false;
   repaint();
   // Old links like settings.html#offer open the matching picker.
-  const pick = { offer: 'groups', buyers: 'paid', repost: 'repost' }[location.hash.slice(1)] || location.hash.slice(1);
-  const b = document.querySelector(`.blank[data-pick="${pick}"]`);
+  const h = location.hash.slice(1);
+  const pick = { offer: 'groups', buyers: 'paid', repost: 'repost' }[h] || h;
+  const b = [...document.querySelectorAll('.blank[data-pick]')].find((x) => x.dataset.pick === pick);
   if (b) b.click();
   else if (location.hash === '#messages') { $('adv').open = true; $('msgCols').scrollIntoView(); }
 })();

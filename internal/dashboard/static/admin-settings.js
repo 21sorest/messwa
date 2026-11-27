@@ -1,7 +1,7 @@
 'use strict';
 
 // The admin settings page: what changes messwa for everyone, saved to
-// /api/admin/settings. Members get a 403 and a note.
+// /api/admin/settings. Only admins can open the page (see pageRoles).
 
 bindToggles();
 for (const box of document.querySelectorAll('.step[data-key]')) hoursStepper(box);

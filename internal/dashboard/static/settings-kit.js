@@ -17,8 +17,11 @@ let D = null;   // last GET of the endpoint
 let draft = {}; // D.values with this page's edits
 const painters = [];
 const paint = (fn) => { painters.push(fn); return fn; };
-// beforeSave returns an error to show instead of saving, or ''.
+// beforeSave returns an error to show instead of saving, or ''. onReset
+// runs after Undo and after a save, for state a page keeps beside draft.
 let beforeSave = () => '';
+let onReset = () => {};
+let saving = false;
 
 function set(key, v) {
   draft[key] = v;
@@ -42,7 +45,8 @@ function paintSave() {
   const n = changedKeys().length;
   $('save').classList.toggle('clean', !n);
   $('saveTxt').replaceChildren(...(n ? [el('b', '', String(n)), ` unsaved change${n > 1 ? 's' : ''}`] : ['All saved']));
-  $('undo').disabled = $('saveBtn').disabled = !n;
+  $('undo').disabled = !n || saving;
+  $('saveBtn').disabled = !n || saving;
 }
 
 function showErr(e) {
@@ -52,19 +56,28 @@ function showErr(e) {
 
 // startSettings loads url and wires Save and Undo to it.
 async function startSettings(url) {
-  $('undo').addEventListener('click', () => { draft = clone(D.values); showErr(); repaint(); });
+  $('undo').addEventListener('click', () => { draft = clone(D.values); onReset(); showErr(); repaint(); });
   $('saveBtn').addEventListener('click', async () => {
     const bad = beforeSave();
     if (bad) { showErr(new Error(bad)); return; }
     const values = {};
     for (const k of Object.keys(D.values)) if (!same(draft[k], D.defaults[k])) values[k] = draft[k];
-    $('saveBtn').disabled = true;
+    // Edits made while the save is on its way are kept on top of what
+    // comes back.
+    const sent = clone(draft);
+    saving = true;
+    paintSave();
     try {
       D = await send('PUT', url, { values });
-      draft = clone(D.values);
+      const later = Object.keys(draft).filter((k) => !same(draft[k], sent[k]));
+      const keep = Object.fromEntries(later.map((k) => [k, draft[k]]));
+      draft = Object.assign(clone(D.values), keep);
+      onReset();
       showErr();
     } catch (e) {
       showErr(e);
+    } finally {
+      saving = false;
     }
     repaint();
   });

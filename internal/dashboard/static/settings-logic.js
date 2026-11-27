@@ -101,7 +101,7 @@ function sparkPath(pts, w, h) {
 function groupsWords(v, names) {
   const n = v['sell.group_count'] > 0 ? Math.min(v['sell.group_count'], names.length || v['sell.group_count']) : (v['sell.groups'] || []).length;
   if (!n) return 'no group yet';
-  if (n === 1 && !(v['sell.group_count'] > 0)) return names[0] || '1 group';
+  if (n === 1) return (v['sell.group_count'] > 0 ? '' : names[0]) || '1 group';
   return `${n} groups`;
 }
 
@@ -116,12 +116,13 @@ function insertToken(text, start, end, token) {
 }
 
 // wrapOptional wraps start..end in [ ], or inserts [] with the caret inside
-// when nothing is picked. It won't nest one [ ] in another.
+// when nothing is picked. It won't nest one [ ] in another, so it does
+// nothing inside an open [ or around text that has a bracket.
 function wrapOptional(text, start, end) {
   const a = start ?? text.length;
   const b = end ?? a;
   const open = (text.slice(0, a).match(/\[/g) || []).length > (text.slice(0, a).match(/\]/g) || []).length;
-  if (open) return { text, caret: b };
+  if (open || /[[\]]/.test(text.slice(a, b))) return { text, caret: b };
   return { text: `${text.slice(0, a)}[${text.slice(a, b)}]${text.slice(b)}`, caret: b === a ? a + 1 : b + 2 };
 }
 

@@ -124,6 +124,11 @@ func TestSaveSettingsOnly(t *testing.T) {
 		t.Fatalf("live config = %+v", cfg.Live())
 	}
 
+	// A key the caller doesn't own is refused.
+	if err := s.SaveSettingsOnly(ctx, config.Settings{"sell.post_gap": json.RawMessage(`20`)}, isShared, 1); err == nil {
+		t.Fatal("saved a key the caller doesn't own")
+	}
+
 	// Failed validation leaves both saved and live settings untouched.
 	if err := s.SaveSettingsOnly(ctx, config.Settings{"dedupe.window": json.RawMessage(`1`)}, isShared, 1); err == nil {
 		t.Fatal("bad dedupe.window succeeded")

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -35,16 +36,18 @@ func (s *Server) SaveSettings(ctx context.Context, all config.Settings, by int64
 }
 
 // SaveSettingsOnly replaces the saved settings that owns claims with set,
-// keeping every other saved key. Nothing changes when the merged settings
-// fail validation.
+// keeping every other saved key. Every key in set must be one owns claims.
+// Nothing changes when the merged settings fail validation.
 func (s *Server) SaveSettingsOnly(ctx context.Context, set config.Settings, owns func(key string) bool, by int64) error {
 	if s.st == nil {
 		return errors.New("no database")
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	if owns == nil {
-		return s.saveSettingsLocked(ctx, set, by)
+	for k := range set {
+		if !owns(k) {
+			return fmt.Errorf("setting %q isn't saved here", k)
+		}
 	}
 	saved, _, err := s.st.Settings(ctx)
 	if err != nil {
