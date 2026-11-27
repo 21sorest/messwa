@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,41 @@ func TestApplySavedSkipsStaleKeys(t *testing.T) {
 	}
 	if !c.File().Sell.ShowPrice {
 		t.Fatal("File() should be config.toml's values")
+	}
+}
+
+func TestApplySavedKeepsCoupledKeys(t *testing.T) {
+	c := Default()
+	c.Groups = []string{"a@g.us", "b@g.us"}
+	c.Sell.GroupCount = 2
+	skipped := c.ApplySaved(Settings{
+		"sell.groups":      raw([]string{"a@g.us"}),
+		"sell.group_count": raw(0),
+	})
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v, want empty", skipped)
+	}
+	if !slices.Equal(c.Sell.Groups, []string{"a@g.us"}) || c.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c.Sell)
+	}
+	if c.File().Sell.GroupCount != 2 || len(c.File().Sell.Groups) != 0 {
+		t.Fatalf("file sell = %+v", c.File().Sell)
+	}
+
+	// An unknown key is skipped without breaking coupled known keys.
+	c2 := Default()
+	c2.Groups = []string{"a@g.us", "b@g.us"}
+	c2.Sell.GroupCount = 2
+	skipped = c2.ApplySaved(Settings{
+		"sell.groups":      raw([]string{"a@g.us"}),
+		"sell.group_count": raw(0),
+		"old.key":          raw(1),
+	})
+	if len(skipped) != 1 || skipped["old.key"] == nil {
+		t.Fatalf("skipped = %v, want only old.key", skipped)
+	}
+	if !slices.Equal(c2.Sell.Groups, []string{"a@g.us"}) || c2.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c2.Sell)
 	}
 }
 

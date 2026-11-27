@@ -219,3 +219,48 @@ func TestSaveSettingsOnlyDropsStaleUnowned(t *testing.T) {
 		t.Fatalf("live config = %+v", cfg.Live())
 	}
 }
+
+func TestSaveSettingsOnlyKeepsCoupledUnowned(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Seed the store with coupled sell settings that override config.toml's group_count.
+	if err := st.SaveSettings(ctx, map[string]json.RawMessage{
+		"sell.groups":      json.RawMessage(`["a@g.us"]`),
+		"sell.group_count": json.RawMessage(`0`),
+	}, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Groups = []string{"a@g.us", "b@g.us"}
+	cfg.Sell.GroupCount = 2
+	initial, _, err := st.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipped := cfg.ApplySaved(initial); len(skipped) != 0 {
+		t.Fatalf("ApplySaved skipped = %v", skipped)
+	}
+	s := New(cfg, st, nil)
+
+	owns := func(k string) bool { return k == "dedupe.window" }
+
+	if err := s.SaveSettingsOnly(ctx, config.Settings{"dedupe.window": json.RawMessage(`7200`)}, owns, 1); err != nil {
+		t.Fatalf("SaveSettingsOnly with coupled unowned keys failed: %v", err)
+	}
+	saved, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved["dedupe.window"]) != "7200" || string(saved["sell.groups"]) != `["a@g.us"]` || string(saved["sell.group_count"]) != "0" {
+		t.Fatalf("saved = %v", saved)
+	}
+	if cfg.Live().Dedupe.Window.Seconds() != 7200 || !slices.Equal(cfg.Live().Sell.Groups, []string{"a@g.us"}) || cfg.Live().Sell.GroupCount != 0 {
+		t.Fatalf("live config = %+v", cfg.Live())
+	}
+}
