@@ -316,11 +316,13 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     busy = true;
     draw();
     try {
-      const r = await fetch('api/settings', { cache: 'no-store' });
-      if (!r.ok) throw new Error('Couldn\'t load settings.');
-      const fresh = await r.json();
-      S = await send('PUT', 'api/settings', { values: changedValues(fresh, edits) });
-      document.dispatchEvent(new CustomEvent('notify-saved', { detail: { state: S, keys: Object.keys(edits) } }));
+      await saveSettings(async () => {
+        const r = await fetch('api/settings', { cache: 'no-store' });
+        if (!r.ok) throw new Error('Couldn\'t load settings.');
+        const fresh = await r.json();
+        S = await send('PUT', 'api/settings', { values: changedValues(fresh, edits) });
+        document.dispatchEvent(new CustomEvent('notify-saved', { detail: { state: S, keys: Object.keys(edits) } }));
+      });
       say('');
     } catch (e) {
       say(e.message, true);

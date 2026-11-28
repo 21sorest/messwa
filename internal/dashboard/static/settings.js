@@ -144,12 +144,15 @@ $('undo').addEventListener('click', () => { draft = clone(D.values); showErr(); 
 $('saveBtn').addEventListener('click', async () => {
   const bad = badSlots();
   if (bad.length) { showErr(new Error(`Fix the messages marked in red first: ${bad.join(', ')}`)); return; }
-  // Only values that differ from config.toml are saved.
-  const values = {};
-  for (const k of Object.keys(D.values)) if (!same(draft[k], D.defaults[k])) values[k] = draft[k];
   $('saveBtn').disabled = true;
   try {
-    D = await send('PUT', 'api/settings', { values });
+    // Waits for a Notifications card save in flight, then builds from the
+    // draft it updated. Only values that differ from config.toml are saved.
+    D = await saveSettings(() => {
+      const values = {};
+      for (const k of Object.keys(D.values)) if (!same(draft[k], D.defaults[k])) values[k] = draft[k];
+      return send('PUT', 'api/settings', { values });
+    });
     draft = clone(D.values);
     showErr();
   } catch (e) {

@@ -664,6 +664,16 @@ async function send(method, path, body) {
   return data;
 }
 
+// saveSettings runs settings writes one at a time. PUT api/settings
+// replaces every value, so the settings page and its Notifications card
+// each build their write inside fn, after any earlier write has landed.
+let settingsQueue = Promise.resolve();
+function saveSettings(fn) {
+  const run = settingsQueue.then(fn, fn);
+  settingsQueue = run.catch(() => {});
+  return run;
+}
+
 // signOut ends the session. It first stops push alerts on this browser so
 // the next person to sign in here doesn't get them. That part gives up
 // after a few seconds; signing out never waits on it.
@@ -673,8 +683,11 @@ async function signOut() {
     const reg = await navigator.serviceWorker.getRegistration();
     const sub = reg && await reg.pushManager.getSubscription();
     if (!sub) return;
-    await send('DELETE', 'api/push', { endpoint: sub.endpoint }).catch(() => {});
-    await sub.unsubscribe();
+    // Unsubscribe here first: that alone stops the alerts. Telling the
+    // server is tidy-up and may be cut short.
+    const endpoint = sub.endpoint;
+    await sub.unsubscribe().catch(() => {});
+    await send('DELETE', 'api/push', { endpoint }).catch(() => {});
   })().catch(() => {});
   await Promise.race([dropPush, new Promise((r) => setTimeout(r, 3000))]);
   try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
