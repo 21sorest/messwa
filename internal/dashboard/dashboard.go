@@ -180,15 +180,16 @@ type marketSale struct {
 // Handler serves the page at / and its data at /api/state and /api/listing.
 // /api/events is a server-sent event stream that fires when hub does.
 // Everything except the sign-in page needs a session from acc; see
-// pageRoles and requireRole.
-func Handler(cfg *config.Config, srv *mcpserver.Server, hub *Hub, acc *accounts.Accounts) http.Handler {
+// pageRoles and requireRole. readsScreenshots reports whether the server
+// can read payment screenshots.
+func Handler(cfg *config.Config, srv *mcpserver.Server, hub *Hub, acc *accounts.Accounts, readsScreenshots bool) http.Handler {
 	mux := http.NewServeMux()
 	files, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", pages(assets(files)))
 	member := func(h http.HandlerFunc) http.Handler { return requireRole(accounts.Member, h) }
 	regs := newRegCache(acc)
 	authRoutes(mux, acc, srv, regs, "http://"+cfg.MCP.Listen+"/mcp")
-	settingsRoutes(mux, cfg, srv)
+	settingsRoutes(mux, cfg, srv, readsScreenshots)
 	upiQRRoutes(mux)
 	onboardingRoutes(mux, cfg, srv)
 	setupUPIRoutes(mux, cfg, srv)
@@ -252,6 +253,7 @@ func Handler(cfg *config.Config, srv *mcpserver.Server, hub *Hub, acc *accounts.
 	homeRoutes(mux, cfg, srv)
 	recurringRoutes(mux, srv)
 	mux.Handle("GET /api/sales", member(salesHandler(cfg, srv, regs)))
+	mux.Handle("GET /api/recap", member(recapHandler(cfg, srv, regs)))
 	mux.Handle("GET /api/meal-extras", member(mealExtrasHandler(cfg, srv, regs)))
 	mux.Handle("GET /api/insights", requireRole(accounts.Admin, insightsHandler(cfg, srv)))
 	mux.Handle("PUT /api/insights/gala", requireRole(accounts.Admin, galaHandler(srv)))

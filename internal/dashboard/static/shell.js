@@ -27,6 +27,7 @@ const SHELL_TABS = [
 ];
 const SHELL_MENU = {
   settings: { name: 'Settings', href: 'settings.html', art: '<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/>' },
+  'admin-settings': { name: 'App settings', href: 'admin-settings.html', art: '<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/>' },
   account: { name: 'Account', href: 'account.html', art: '<circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.4-3.2 4-4.5 7-4.5s5.6 1.3 7 4.5"/>' },
   insights: { name: 'Insights', href: 'insights.html', art: '<path d="M5 19V11M10 19V6M15 19v-5M20 19V9"/>' },
   usage: { name: 'Usage', href: 'usage.html', art: '<path d="M4 13h3l2-6 4 12 2-6h5"/>' },
@@ -114,7 +115,7 @@ function shellBadge(tab, on) {
   crown.id = 'shellCrown';
   crown.setAttribute('role', 'presentation');
   crown.append(shellSvg(SHELL_CROWN, 'shell-ic crown'), el('span', '', 'Admin'));
-  admin.append(crown, item('insights'), item('usage'));
+  admin.append(crown, item('admin-settings'), item('insights'), item('usage'));
 
   const out = el('button', 'shell-item shell-out');
   out.type = 'button';

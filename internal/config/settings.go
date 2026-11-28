@@ -346,9 +346,13 @@ func (c *Config) WithSettings(saved Settings) (*Config, error) {
 }
 
 // ApplySaved puts saved settings over c's own values, for a command
-// starting up. A key that doesn't fit the file any more, such as a
-// group_count above the groups it now lists, is skipped and returned in
-// skipped with why, so one stale key can't stop messwa starting.
+// starting up. It tries all known saved keys together first so coupled
+// keys (such as sell.groups + sell.group_count and alerts.quiet_start +
+// alerts.quiet_end) pass together. Only if that fails does it prune keys
+// one at a time, testing coupled groups together first. A key that doesn't
+// fit the file any more, such as a group_count above the groups it now
+// lists, is skipped and returned in skipped with why, so one stale key
+// can't stop messwa starting.
 func (c *Config) ApplySaved(saved Settings) (skipped map[string]error) {
 	known := Settings{}
 	for k, v := range saved {
@@ -361,33 +365,40 @@ func (c *Config) ApplySaved(saved Settings) (skipped map[string]error) {
 			skipped[k] = fmt.Errorf("unknown setting")
 		}
 	}
-	// Fast path: when all known saved keys validate together (including paired
-	// settings such as alerts.quiet_start + alerts.quiet_end), apply them in
-	// one shot instead of testing one key at a time against defaults.
-	keep := known
-	if _, err := c.WithSettings(known); err != nil {
-		keep = Settings{}
-		handled := map[string]bool{}
-		// Paired settings whose validity depends on both keys being applied
-		// together (for example turning quiet hours off with "" + "").
-		pairs := [][2]string{
+	n, err := c.WithSettings(known)
+	if err != nil {
+		keep := Settings{}
+		// Coupled key groups whose validity depends on being applied together:
+		// - sell.groups + sell.group_count: validateSell forbids both being set,
+		//   so trying sell.groups alone fails when the file has group_count > 0.
+		// - alerts.quiet_start + alerts.quiet_end: validateAlerts requires both
+		//   set or both empty.
+		coupled := [][]string{
+			{"sell.groups", "sell.group_count"},
 			{"alerts.quiet_start", "alerts.quiet_end"},
 		}
-		for _, pair := range pairs {
-			v0, ok0 := known[pair[0]]
-			v1, ok1 := known[pair[1]]
-			if ok0 && ok1 {
-				keep[pair[0]], keep[pair[1]] = v0, v1
-				if _, err := c.WithSettings(keep); err != nil {
-					delete(keep, pair[0])
-					delete(keep, pair[1])
-				} else {
-					handled[pair[0]], handled[pair[1]] = true, true
+		for _, group := range coupled {
+			allPresent := true
+			for _, k := range group {
+				if _, ok := known[k]; !ok {
+					allPresent = false
+					break
+				}
+			}
+			if !allPresent {
+				continue
+			}
+			for _, k := range group {
+				keep[k] = known[k]
+			}
+			if _, err := c.WithSettings(keep); err != nil {
+				for _, k := range group {
+					delete(keep, k)
 				}
 			}
 		}
 		for _, k := range SettingKeys() {
-			if handled[k] {
+			if _, kept := keep[k]; kept {
 				continue
 			}
 			v, ok := known[k]
@@ -403,9 +414,9 @@ func (c *Config) ApplySaved(saved Settings) (skipped map[string]error) {
 				skipped[k] = err
 			}
 		}
+		n, _ = c.WithSettings(keep)
 	}
 	file := *c
-	n, _ := c.WithSettings(keep)
 	*c = *n
 	c.file = &file
 	if c.live == nil {

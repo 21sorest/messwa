@@ -47,7 +47,7 @@ func TestAccountDashboardScopesSalesDevicesAndSettings(t *testing.T) {
 	servers := map[int64]*mcpserver.Server{}
 	lookup := func(ctx context.Context, id int64) (*mcpserver.Server, error) { return servers[id], nil }
 	d := &testDash{acc: acc}
-	d.Server = httptest.NewServer(AccountHandler(cfg, rootSrv, NewHub(), acc, lookup))
+	d.Server = httptest.NewServer(AccountHandler(cfg, rootSrv, NewHub(), acc, lookup, false))
 	defer d.Close()
 	// Sign-in uses an unauthenticated route; subsequent requests select the private server.
 	admin := d.as(t, accounts.Admin)
@@ -110,16 +110,33 @@ func TestAccountDashboardScopesSalesDevicesAndSettings(t *testing.T) {
 		}
 		var got struct{ Values map[string]any }
 		client.get(t, "/api/settings", &got)
-		if _, ok := got.Values["sold.admins_count"]; ok == (client == member) {
-			t.Errorf("%s sees market rules: %v", client.user.Name, ok)
+		if _, ok := got.Values["sold.admins_count"]; ok {
+			t.Errorf("%s sees market rules on /api/settings", client.user.Name)
 		}
 		if got.Values["sell.show_price"] != false {
 			t.Errorf("%s's show_price didn't stick: %v", client.user.Name, got.Values["sell.show_price"])
 		}
 		res = client.send(t, "PUT", "/api/settings", map[string]any{"values": map[string]any{"sold.admins_count": true}})
 		res.Body.Close()
+		if res.StatusCode != 403 {
+			t.Fatalf("%s changed market rules via /api/settings: %d", client.user.Name, res.StatusCode)
+		}
+		var adminGot struct{ Values map[string]any }
+		adminRes := client.get(t, "/api/admin/settings", &adminGot)
+		if client == member {
+			if adminRes.StatusCode != 403 {
+				t.Fatalf("member read /api/admin/settings: %d", adminRes.StatusCode)
+			}
+		} else if adminRes.StatusCode != 200 || adminGot.Values["sold.admins_count"] == nil {
+			t.Fatalf("admin read /api/admin/settings: %d %v", adminRes.StatusCode, adminGot.Values)
+		}
+		res = client.send(t, "PUT", "/api/admin/settings", map[string]any{"values": map[string]any{"sold.admins_count": true}})
+		res.Body.Close()
 		if client == member && res.StatusCode != 403 {
 			t.Fatal("member changed market rules")
+		}
+		if client == admin && res.StatusCode != 200 {
+			t.Fatalf("admin changed market rules: %d", res.StatusCode)
 		}
 	}
 	if res := member.get(t, "/api/insights", nil); res.StatusCode != 403 {
