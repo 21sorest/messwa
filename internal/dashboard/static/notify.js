@@ -474,7 +474,10 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
         if (r && r.pruned > 0) {
           const reg = await navigator.serviceWorker.getRegistration();
           const sub = reg && await reg.pushManager.getSubscription();
-          if (sub) await sub.unsubscribe().catch(() => {});
+          if (sub) {
+            await send('DELETE', 'api/push', { endpoint: sub.endpoint }).catch(() => {});
+            await sub.unsubscribe().catch(() => {});
+          }
         }
         await loadPush();
       }
