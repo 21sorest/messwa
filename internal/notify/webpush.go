@@ -15,9 +15,8 @@ import (
 const ChannelWebPush = "web_push"
 
 const (
-	maxPushNotifications = 3
-	maxRecapLines        = 3
-	maxRecapRunes        = 180
+	maxRecapLines = 3
+	maxRecapRunes = 180
 )
 
 // WebPushSender delivers Web Push notifications and counts a user's active
@@ -72,69 +71,13 @@ func (c *WebPushChannel) Send(ctx context.Context, batch Batch) error {
 	}
 
 	badge := c.currentBadge(ctx)
-	type plannedPush struct {
-		msg webpush.Message
-		ids []string
-	}
-	var planned []plannedPush
-	if len(entries) <= maxPushNotifications {
-		planned = make([]plannedPush, 0, len(entries))
-		for _, e := range entries {
-			planned = append(planned, plannedPush{
-				msg: pushEntryMessage(e, badge),
-				ids: e.ids,
-			})
-		}
+	var msg webpush.Message
+	if len(entries) == 1 {
+		msg = pushEntryMessage(entries[0], badge)
 	} else {
-		planned = make([]plannedPush, 0, maxPushNotifications)
-		planned = append(planned,
-			plannedPush{msg: pushEntryMessage(entries[0], badge), ids: entries[0].ids},
-			plannedPush{msg: pushEntryMessage(entries[1], badge), ids: entries[1].ids},
-		)
-		rest := entries[2:]
-		var restIDs []string
-		for _, e := range rest {
-			restIDs = append(restIDs, e.ids...)
-		}
-		planned = append(planned, plannedPush{
-			msg: webpush.Message{
-				Title: fmt.Sprintf("%d more things need you", len(rest)),
-				Body:  "Open messwa to see them all.",
-				Tag:   "messwa-more",
-				URL:   "./",
-				Badge: badge,
-				ID:    "messwa-more",
-				Kind:  summaryKind(rest),
-			},
-			ids: restIDs,
-		})
+		msg = pushBatchMessage(entries, badge)
 	}
-
-	var (
-		sentIDs   []string
-		failedIDs []string
-		errs      []error
-	)
-	for _, p := range planned {
-		if err := noDevices(c.sender.Send(ctx, batch.UserID, p.msg)); err != nil {
-			failedIDs = append(failedIDs, p.ids...)
-			errs = append(errs, err)
-			continue
-		}
-		sentIDs = append(sentIDs, p.ids...)
-	}
-	if len(errs) == 0 {
-		return nil
-	}
-	joined := errors.Join(errs...)
-	if len(sentIDs) == 0 {
-		return joined
-	}
-	return &PartialError{
-		Sent:   sentIDs,
-		Failed: failedIDs,
-		Err:    joined,
-	}
+	return noDevices(c.sender.Send(ctx, batch.UserID, msg))
 }
 
 // SendText implements TextSender for standalone notices like the weekly recap.
@@ -173,19 +116,39 @@ func (c *WebPushChannel) currentBadge(ctx context.Context) int {
 	return 0
 }
 
-func pushEntryMessage(e formattedEntry, badge int) webpush.Message {
+func pushEntryTitle(e formattedEntry) string {
 	title := cleanDetail(e.item.Title)
 	if title == "" {
-		title = "Alert"
+		return "Alert"
 	}
+	return title
+}
+
+func pushEntryMessage(e formattedEntry, badge int) webpush.Message {
 	return webpush.Message{
-		Title: title,
+		Title: pushEntryTitle(e),
 		Body:  pushEntryBody(e),
 		Tag:   e.id,
 		URL:   pushItemURL(e.id),
 		Badge: badge,
 		ID:    e.id,
 		Kind:  e.item.Kind,
+	}
+}
+
+func pushBatchMessage(entries []formattedEntry, badge int) webpush.Message {
+	body := pushEntryTitle(entries[0]) + " · " + pushEntryTitle(entries[1])
+	if extra := len(entries) - 2; extra > 0 {
+		body += fmt.Sprintf(" +%d more", extra)
+	}
+	return webpush.Message{
+		Title: fmt.Sprintf("%d things need you", len(entries)),
+		Body:  body,
+		Tag:   "messwa-batch",
+		URL:   pushItemURL(entries[0].id),
+		Badge: badge,
+		ID:    "messwa-batch",
+		Kind:  summaryKind(entries),
 	}
 }
 

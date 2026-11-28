@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,8 +19,7 @@ type fakePushSender struct {
 	mu       sync.Mutex
 	subs     map[int64]int
 	countErr error
-	sendErrs []error // popped per Send call when non-empty
-	sendErr  error   // fallback error for all Send calls
+	sendErr  error
 	sent     []sentPush
 }
 
@@ -42,13 +40,7 @@ func (f *fakePushSender) CountSubscriptions(_ context.Context, userID int64) (in
 func (f *fakePushSender) Send(_ context.Context, userID int64, msg webpush.Message) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.sendErrs) > 0 {
-		err := f.sendErrs[0]
-		f.sendErrs = f.sendErrs[1:]
-		if err != nil {
-			return err
-		}
-	} else if f.sendErr != nil {
+	if f.sendErr != nil {
 		return f.sendErr
 	}
 	f.sent = append(f.sent, sentPush{userID: userID, msg: msg})
@@ -117,10 +109,40 @@ func TestWebPushChannelSingleItemAndBadge(t *testing.T) {
 }
 
 func TestWebPushChannelPostCollapse(t *testing.T) {
-	sender := &fakePushSender{subs: map[int64]int{1: 1}}
-	ch := NewWebPushChannel(sender, func(context.Context) int { return 3 })
+	// Two post failures for the same task collapse into 1 entry -> 1 item notification.
+	sender1 := &fakePushSender{subs: map[int64]int{1: 1}}
+	ch1 := NewWebPushChannel(sender1, func(context.Context) int { return 2 })
+	err := ch1.Send(context.Background(), Batch{
+		UserID: 1,
+		Items: []Item{
+			{ID: "p1", Kind: "post", Title: "Offer didn't post", Detail: "479", Date: "2026-11-20", Meal: "lunch", Task: 10},
+			{ID: "p2", Kind: "post", Title: "Offer didn't post", Detail: "479", Date: "2026-11-20", Meal: "lunch", Task: 10},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got1 := sender1.messages()
+	if len(got1) != 1 {
+		t.Fatalf("collapsed single entry sent %d messages, want 1: %+v", len(got1), got1)
+	}
+	want1 := webpush.Message{
+		Title: "Offer didn't post",
+		Body:  "Lunch · Failed in 2 groups",
+		Tag:   "p1",
+		URL:   "#attn-p1",
+		Badge: 2,
+		ID:    "p1",
+		Kind:  "post",
+	}
+	if got1[0].msg != want1 {
+		t.Fatalf("collapsed single entry msg = %+v, want %+v", got1[0].msg, want1)
+	}
 
-	err := ch.Send(context.Background(), Batch{
+	// Two collapsed post items + 1 separate post item -> 2 entries -> 1 batch notification.
+	sender2 := &fakePushSender{subs: map[int64]int{1: 1}}
+	ch2 := NewWebPushChannel(sender2, func(context.Context) int { return 3 })
+	err = ch2.Send(context.Background(), Batch{
 		UserID: 1,
 		Items: []Item{
 			{ID: "p1", Kind: "post", Title: "Offer didn't post", Detail: "479", Date: "2026-11-20", Meal: "lunch", Task: 10},
@@ -131,56 +153,114 @@ func TestWebPushChannelPostCollapse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := sender.messages()
-	if len(got) != 2 {
-		t.Fatalf("sent %d messages, want 2 (2 collapsed + 1 separate): %+v", len(got), got)
+	got2 := sender2.messages()
+	if len(got2) != 1 {
+		t.Fatalf("2 collapsed entries sent %d messages, want 1: %+v", len(got2), got2)
 	}
-	if got[0].msg.Title != "Offer didn't post" || got[0].msg.Body != "Lunch · Failed in 2 groups" || got[0].msg.Tag != "p1" || got[0].msg.ID != "p1" {
-		t.Fatalf("collapsed post msg = %+v", got[0].msg)
+	want2 := webpush.Message{
+		Title: "2 things need you",
+		Body:  "Offer didn't post · Offer didn't post",
+		Tag:   "messwa-batch",
+		URL:   "#attn-p1",
+		Badge: 3,
+		ID:    "messwa-batch",
+		Kind:  "",
 	}
-	if got[1].msg.Body != "Dinner · timeout" || got[1].msg.Tag != "p3" {
-		t.Fatalf("second post msg = %+v", got[1].msg)
+	if got2[0].msg != want2 {
+		t.Fatalf("2 collapsed entries msg = %+v, want %+v", got2[0].msg, want2)
 	}
 }
 
-func TestWebPushChannelSummaryOverThree(t *testing.T) {
-	// Exactly 3 entries -> 3 individual notifications, no summary.
-	sender3 := &fakePushSender{subs: map[int64]int{1: 1}}
-	ch3 := NewWebPushChannel(sender3, func(context.Context) int { return 3 })
-	three := []Item{
-		{ID: "a", Kind: "refund", Title: "Refund due", Detail: "d1", Meal: "lunch"},
-		{ID: "b", Kind: "blocked", Title: "Sale blocked", Detail: "d2", Meal: "lunch"},
-		{ID: "c", Kind: "delivery", Title: "Check QR delivery", Detail: "d3", Meal: "dinner"},
-	}
-	if err := ch3.Send(context.Background(), Batch{UserID: 1, Items: three}); err != nil {
-		t.Fatal(err)
-	}
-	if got := sender3.messages(); len(got) != 3 || got[2].msg.Tag != "c" {
-		t.Fatalf("3 items sent %+v, want 3 individual notifications", got)
+func TestWebPushChannelBatchOneTwoAndFiveEntries(t *testing.T) {
+	items := []Item{
+		{ID: "a", Kind: "refund", Title: "Refund due", Detail: "Send ₹40 back.", Meal: "lunch"},
+		{ID: "b", Kind: "delivery", Title: "Check QR delivery", Detail: "Check buyer chat", Meal: "lunch"},
+		{ID: "c", Kind: "blocked", Title: "Sale blocked", Detail: "Portal down", Meal: "dinner"},
+		{ID: "d", Kind: "schedule", Title: "Schedule failed", Detail: "Retry failed", Meal: "breakfast"},
+		{ID: "e", Kind: "post", Title: "Offer didn't post", Detail: "timeout", Meal: "dinner", Task: 11},
 	}
 
-	// 4 entries -> first 2 + 1 summary ("2 more things need you").
-	sender4 := &fakePushSender{subs: map[int64]int{1: 1}}
-	ch4 := NewWebPushChannel(sender4, func(context.Context) int { return 5 })
-	four := append(append([]Item(nil), three...), Item{
-		ID: "d", Kind: "schedule", Title: "Schedule failed", Detail: "d4", Meal: "breakfast",
-	})
-	if err := ch4.Send(context.Background(), Batch{UserID: 1, Items: four}); err != nil {
+	// 1 entry -> 1 item notification.
+	sender1 := &fakePushSender{subs: map[int64]int{1: 1}}
+	ch1 := NewWebPushChannel(sender1, func(context.Context) int { return 1 })
+	if err := ch1.Send(context.Background(), Batch{UserID: 1, Items: items[:1]}); err != nil {
 		t.Fatal(err)
 	}
-	got := sender4.messages()
-	if len(got) != 3 {
-		t.Fatalf("4 items sent %d notifications, want 3: %+v", len(got), got)
+	got1 := sender1.messages()
+	if len(got1) != 1 {
+		t.Fatalf("1 entry sent %d notifications, want 1: %+v", len(got1), got1)
 	}
-	if got[0].msg.ID != "a" || got[1].msg.ID != "b" {
-		t.Fatalf("first two IDs = %q, %q, want a, b", got[0].msg.ID, got[1].msg.ID)
+	want1 := webpush.Message{
+		Title: "Refund due",
+		Body:  "Lunch · Send ₹40 back.",
+		Tag:   "a",
+		URL:   "#attn-a",
+		Badge: 1,
+		ID:    "a",
+		Kind:  "refund",
 	}
-	sum := got[2].msg
-	if sum.Title != "2 more things need you" || sum.URL != "./" || sum.Tag != "messwa-more" || sum.Badge != 5 {
-		t.Fatalf("summary = %+v", sum)
+	if got1[0].msg != want1 {
+		t.Fatalf("1 entry msg = %+v, want %+v", got1[0].msg, want1)
 	}
-	if !webpush.IsRedKind(sum.Kind) {
-		t.Fatalf("summary Kind = %q, want red kind because remaining items include schedule", sum.Kind)
+
+	// 2 entries -> 1 batch notification, no "+N more" suffix.
+	sender2 := &fakePushSender{subs: map[int64]int{1: 1}}
+	ch2 := NewWebPushChannel(sender2, func(context.Context) int { return 2 })
+	if err := ch2.Send(context.Background(), Batch{UserID: 1, Items: items[:2]}); err != nil {
+		t.Fatal(err)
+	}
+	got2 := sender2.messages()
+	if len(got2) != 1 {
+		t.Fatalf("2 entries sent %d notifications, want 1: %+v", len(got2), got2)
+	}
+	want2 := webpush.Message{
+		Title: "2 things need you",
+		Body:  "Refund due · Check QR delivery",
+		Tag:   "messwa-batch",
+		URL:   "#attn-a",
+		Badge: 2,
+		ID:    "messwa-batch",
+		Kind:  "refund",
+	}
+	if got2[0].msg != want2 {
+		t.Fatalf("2 entries msg = %+v, want %+v", got2[0].msg, want2)
+	}
+
+	// 2 entries where only the second entry is red -> summaryKind still returns red.
+	senderRedLater := &fakePushSender{subs: map[int64]int{1: 1}}
+	chRedLater := NewWebPushChannel(senderRedLater, func(context.Context) int { return 2 })
+	if err := chRedLater.Send(context.Background(), Batch{UserID: 1, Items: []Item{items[1], items[3]}}); err != nil {
+		t.Fatal(err)
+	}
+	gotRedLater := senderRedLater.messages()
+	if len(gotRedLater) != 1 || !webpush.IsRedKind(gotRedLater[0].msg.Kind) || gotRedLater[0].msg.URL != "#attn-b" {
+		t.Fatalf("red-later 2 entries msg = %+v, want red kind and URL #attn-b", gotRedLater)
+	}
+
+	// 5 entries -> 1 batch notification with "+3 more".
+	sender5 := &fakePushSender{subs: map[int64]int{1: 1}}
+	ch5 := NewWebPushChannel(sender5, func(context.Context) int { return 5 })
+	if err := ch5.Send(context.Background(), Batch{UserID: 1, Items: items}); err != nil {
+		t.Fatal(err)
+	}
+	got5 := sender5.messages()
+	if len(got5) != 1 {
+		t.Fatalf("5 entries sent %d notifications, want 1: %+v", len(got5), got5)
+	}
+	want5 := webpush.Message{
+		Title: "5 things need you",
+		Body:  "Refund due · Check QR delivery +3 more",
+		Tag:   "messwa-batch",
+		URL:   "#attn-a",
+		Badge: 5,
+		ID:    "messwa-batch",
+		Kind:  "refund",
+	}
+	if got5[0].msg != want5 {
+		t.Fatalf("5 entries msg = %+v, want %+v", got5[0].msg, want5)
+	}
+	if !webpush.IsRedKind(got5[0].msg.Kind) {
+		t.Fatalf("5 entries Kind = %q, want red kind", got5[0].msg.Kind)
 	}
 }
 
@@ -263,75 +343,15 @@ func TestWebPushDispatcherZeroSubsThenSubscribe(t *testing.T) {
 	}
 }
 
-func TestWebPushChannelAllFailAndPartialSuccess(t *testing.T) {
-	items := []Item{
-		{ID: "i1", Kind: "refund", Title: "Refund due", Detail: "one"},
-		{ID: "i2", Kind: "blocked", Title: "Sale blocked", Detail: "two"},
-	}
-
-	// All fail -> returns plain error (not PartialError) so Dispatcher retries all.
-	allFail := &fakePushSender{
-		subs:    map[int64]int{1: 1},
-		sendErr: errors.New("push service HTTP 500"),
-	}
-	chFail := NewWebPushChannel(allFail, nil)
-	err := chFail.Send(context.Background(), Batch{UserID: 1, Items: items})
-	if err == nil {
-		t.Fatal("expected error when every send fails")
-	}
-	var pe *PartialError
-	if errors.As(err, &pe) {
-		t.Fatalf("all-fail returned PartialError %+v, want plain error", pe)
-	}
-
-	// Partial success -> returns PartialError tracking exact sent & failed IDs.
-	partial := &fakePushSender{
-		subs:     map[int64]int{1: 1},
-		sendErrs: []error{errors.New("push service HTTP 502"), nil},
-	}
-	chPartial := NewWebPushChannel(partial, nil)
-	err = chPartial.Send(context.Background(), Batch{UserID: 1, Items: items})
-	if !errors.As(err, &pe) {
-		t.Fatalf("partial success err = %v, want *PartialError", err)
-	}
-	if !slices.Equal(pe.Sent, []string{"i2"}) || !slices.Equal(pe.Failed, []string{"i1"}) {
-		t.Fatalf("PartialError = Sent:%v Failed:%v, want Sent:[i2] Failed:[i1]", pe.Sent, pe.Failed)
-	}
-	if got := partial.messages(); len(got) != 1 || got[0].msg.ID != "i2" {
-		t.Fatalf("partial success sent = %+v, want only i2", got)
-	}
-
-	// Summary message failing covers all remaining item IDs.
-	four := []Item{
-		{ID: "a", Kind: "refund", Title: "Refund due", Detail: "d1"},
-		{ID: "b", Kind: "blocked", Title: "Sale blocked", Detail: "d2"},
-		{ID: "c", Kind: "delivery", Title: "Check QR", Detail: "d3"},
-		{ID: "d", Kind: "schedule", Title: "Schedule failed", Detail: "d4"},
-	}
-	sumFail := &fakePushSender{
-		subs:     map[int64]int{1: 1},
-		sendErrs: []error{nil, nil, errors.New("push service HTTP 503")},
-	}
-	err = NewWebPushChannel(sumFail, nil).Send(context.Background(), Batch{UserID: 1, Items: four})
-	pe = nil
-	if !errors.As(err, &pe) {
-		t.Fatalf("summary partial err = %v, want *PartialError", err)
-	}
-	if !slices.Equal(pe.Sent, []string{"a", "b"}) || !slices.Equal(pe.Failed, []string{"c", "d"}) {
-		t.Fatalf("summary PartialError = Sent:%v Failed:%v, want Sent:[a b] Failed:[c d]", pe.Sent, pe.Failed)
-	}
-}
-
-func TestWebPushDispatcherPartialFailureRetriesOnlyFailed(t *testing.T) {
+func TestWebPushDispatcherFailureRetriesWholeBatch(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 	cfg := config.Default()
 	sender := &fakePushSender{
-		subs:     map[int64]int{1: 1},
-		sendErrs: []error{errors.New("push service HTTP 502"), nil},
+		subs:    map[int64]int{1: 1},
+		sendErr: errors.New("push service HTTP 502"),
 	}
 	now := istTime(t, 13, 0, 0)
-	// Sorted order puts refund (i1) before blocked (i2).
 	items := []Item{
 		{ID: "i1", Kind: "refund", Title: "Refund due", Detail: "Send ₹40 back."},
 		{ID: "i2", Kind: "blocked", Title: "Sale blocked", Detail: "Portal down"},
@@ -347,7 +367,7 @@ func TestWebPushDispatcherPartialFailureRetriesOnlyFailed(t *testing.T) {
 	})
 	d.Register(NewWebPushChannel(sender, func(context.Context) int { return 2 }))
 
-	// Step 1: i1 fails, i2 succeeds.
+	// Step 1: batch send fails; both items are recorded failed and no alert_sends row is written.
 	if err := d.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -355,37 +375,113 @@ func TestWebPushDispatcherPartialFailureRetriesOnlyFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deliv["i2"].Status != store.AlertSent {
-		t.Fatalf("i2 status = %+v, want sent", deliv["i2"])
+	for _, id := range []string{"i1", "i2"} {
+		if deliv[id].Status != store.AlertFailed || deliv[id].Attempts != 1 {
+			t.Fatalf("%s status = %+v, want failed attempts=1", id, deliv[id])
+		}
 	}
-	if deliv["i1"].Status != store.AlertFailed || deliv["i1"].Attempts != 1 {
-		t.Fatalf("i1 status = %+v, want failed attempts=1", deliv["i1"])
-	}
-	if sends, _ := st.CountAlertSendsSince(ctx, 1, ChannelWebPush, now.Add(-time.Hour)); sends != 1 {
-		t.Fatalf("alert_sends = %d, want 1", sends)
+	if sends, _ := st.CountAlertSendsSince(ctx, 1, ChannelWebPush, now.Add(-time.Hour)); sends != 0 {
+		t.Fatalf("alert_sends = %d, want 0", sends)
 	}
 
-	// Within backoff (10s later): neither i1 nor i2 is sent.
+	// Within backoff (10s later): nothing sent even if upstream recovers.
+	sender.mu.Lock()
+	sender.sendErr = nil
+	sender.mu.Unlock()
 	now = now.Add(10 * time.Second)
 	if err := d.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(sender.messages()) != 1 {
+	if len(sender.messages()) != 0 {
 		t.Fatalf("retried during backoff: %+v", sender.messages())
 	}
 
-	// After backoff (2m later): ONLY i1 is retried and sent; i2 is not duplicated.
+	// After backoff (2m later): whole batch retries as 1 notification and both items are marked sent.
 	now = now.Add(2 * time.Minute)
 	if err := d.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
 	got := sender.messages()
-	if len(got) != 2 || got[0].msg.ID != "i2" || got[1].msg.ID != "i1" {
-		t.Fatalf("messages = %+v, want [i2, i1]", got)
+	if len(got) != 1 || got[0].msg.Tag != "messwa-batch" || got[0].msg.URL != "#attn-i1" {
+		t.Fatalf("messages = %+v, want 1 batch notification pointing to #attn-i1", got)
 	}
 	deliv, _ = st.AlertDeliveries(ctx, 1, ChannelWebPush)
 	if deliv["i1"].Status != store.AlertSent || deliv["i2"].Status != store.AlertSent {
 		t.Fatalf("final deliveries = %+v, want both sent", deliv)
+	}
+}
+
+func TestWebPushDispatcherMaxPerHour(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	cfg := config.Default()
+	cfg.Alerts.MaxPerHour = 2
+	sender := &fakePushSender{subs: map[int64]int{1: 1}}
+	now := istTime(t, 13, 0, 0)
+
+	var items []Item
+	d := NewDispatcher(DispatcherConfig{
+		UserID:      1,
+		Store:       st,
+		Config:      func() *config.Config { return cfg },
+		Source:      func(context.Context) ([]Item, error) { return items, nil },
+		Now:         func() time.Time { return now },
+		BatchWindow: NoBatch,
+	})
+	d.Register(NewWebPushChannel(sender, func(context.Context) int { return len(items) }))
+
+	// Batch 1 (3 items) -> 1 notification.
+	items = []Item{
+		{ID: "b1-1", Kind: "refund", Title: "Refund due", Detail: "d1"},
+		{ID: "b1-2", Kind: "blocked", Title: "Sale blocked", Detail: "d2"},
+		{ID: "b1-3", Kind: "delivery", Title: "Check QR delivery", Detail: "d3"},
+	}
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages()) != 1 {
+		t.Fatalf("after batch 1 sent %d notifications, want 1", len(sender.messages()))
+	}
+
+	// Batch 2 (2 items, 10m later) -> 2nd notification.
+	now = now.Add(10 * time.Minute)
+	items = []Item{
+		{ID: "b2-1", Kind: "schedule", Title: "Schedule failed", Detail: "d4"},
+		{ID: "b2-2", Kind: "post", Title: "Offer didn't post", Detail: "d5", Task: 1},
+	}
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages()) != 2 {
+		t.Fatalf("after batch 2 sent %d notifications, want 2", len(sender.messages()))
+	}
+
+	// Batch 3 (4 items, 20m after batch 1) -> rate-limited, still at most 2 notifications in the hour.
+	now = now.Add(10 * time.Minute)
+	items = []Item{
+		{ID: "b3-1", Kind: "refund", Title: "Refund due", Detail: "d6"},
+		{ID: "b3-2", Kind: "delivery", Title: "Check QR delivery", Detail: "d7"},
+		{ID: "b3-3", Kind: "blocked", Title: "Sale blocked", Detail: "d8"},
+		{ID: "b3-4", Kind: "schedule", Title: "Schedule failed", Detail: "d9"},
+	}
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages()) != 2 {
+		t.Fatalf("after batch 3 within hour sent %d notifications, want at most 2", len(sender.messages()))
+	}
+
+	// Once batch 1 ages out of the 1-hour window, batch 3 flushes as 1 notification.
+	now = istTime(t, 14, 1, 0)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := sender.messages()
+	if len(got) != 3 {
+		t.Fatalf("after hour window rolled over sent %d notifications, want 3", len(got))
+	}
+	if got[2].msg.Title != "4 things need you" || got[2].msg.URL != "#attn-b3-1" {
+		t.Fatalf("batch 3 notification = %+v", got[2].msg)
 	}
 }
 
@@ -410,12 +506,12 @@ func TestWhatsAppOfflineReAlertsAfterReconnect(t *testing.T) {
 	})
 	d.Register(NewWebPushChannel(pushSender, func(context.Context) int { return len(items) }))
 
-	// Outage 1: both items sent once.
+	// Outage 1: both items sent once as a single batch notification.
 	if err := d.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(pushSender.messages()) != 2 {
-		t.Fatalf("outage 1 sent %d messages, want 2", len(pushSender.messages()))
+	if got := pushSender.messages(); len(got) != 1 || got[0].msg.Tag != "messwa-batch" {
+		t.Fatalf("outage 1 sent %+v, want 1 batch notification", got)
 	}
 
 	// Still offline: deduped.
@@ -423,8 +519,8 @@ func TestWhatsAppOfflineReAlertsAfterReconnect(t *testing.T) {
 	if err := d.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(pushSender.messages()) != 2 {
-		t.Fatalf("still offline sent %d messages, want 2", len(pushSender.messages()))
+	if len(pushSender.messages()) != 1 {
+		t.Fatalf("still offline sent %d messages, want 1", len(pushSender.messages()))
 	}
 
 	// Reconnect (items clear).
@@ -441,11 +537,11 @@ func TestWhatsAppOfflineReAlertsAfterReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := pushSender.messages()
-	if len(got) != 3 {
-		t.Fatalf("after second outage sent %d messages (%+v), want 3 (only whatsapp re-alerted)", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("after second outage sent %d messages (%+v), want 2 (only whatsapp re-alerted)", len(got), got)
 	}
-	if got[2].msg.ID != "wa-offline" || got[2].msg.Kind != "whatsapp" {
-		t.Fatalf("third message = %+v, want wa-offline", got[2].msg)
+	if got[1].msg.ID != "wa-offline" || got[1].msg.Kind != "whatsapp" {
+		t.Fatalf("second message = %+v, want wa-offline", got[1].msg)
 	}
 }
 

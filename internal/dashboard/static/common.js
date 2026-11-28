@@ -633,7 +633,8 @@ function priceRange(o) {
 // to the sign-in page, which brings it back here afterwards.
 function toLogin() {
   const next = location.pathname.split('/').pop();
-  location.href = 'login.html' + (next && next !== 'index.html' && next !== 'login.html' ? `?next=${encodeURIComponent(next)}` : '');
+  // The hash goes along; login.js keeps only a safe #attn-<id>.
+  location.href = 'login.html' + (next && next !== 'index.html' && next !== 'login.html' ? `?next=${encodeURIComponent(next)}` : '') + location.hash;
 }
 
 let mePromise = null;

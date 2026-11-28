@@ -17,33 +17,6 @@ import (
 // without retry-storming or blocking other channels (such as Web Push).
 var ErrChannelUnavailable = errors.New("channel unavailable")
 
-// PartialError is returned when a Channel delivers some items in a batch and
-// fails on others (for example, Web Push sending a batch across multiple push
-// messages). The dispatcher records Sent IDs as delivered and applies normal
-// failure backoff to Failed IDs.
-type PartialError struct {
-	Sent   []string
-	Failed []string
-	Err    error
-}
-
-func (e *PartialError) Error() string {
-	if e == nil {
-		return ""
-	}
-	if e.Err != nil {
-		return e.Err.Error()
-	}
-	return "partial alert delivery failure"
-}
-
-func (e *PartialError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
-
 // Item is one attention item to notify a user about. Fields mirror
 // mcpserver.AttentionItem so channels have full context without coupling
 // notify to mcpserver.

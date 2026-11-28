@@ -262,7 +262,7 @@ Unchecking a saved meal stores a durable, account-specific keep exception. It ca
 
 Rule edits normally affect only newly generated schedules. **Also update its waiting meals** (shown when the rule has some) updates its existing waiting meals while preserving individual overrides. A per-meal edit marks an override. Turning **Active** off stops new generation; previously saved schedules continue unless the change is applied. **Delete** asks before removing the rule and offers a separate option to remove all of that rule's waiting schedules, including overrides. Removed waiting meals are kept out of every rule until restored. Active sales always continue through their existing sale manager.
 
-Registration-read and generation failures appear beside the rule and in the attention inbox, with a link back to that rule. The existing alert resolution/deduplication behavior applies. Browser notifications still require an open dashboard tab; recurring generation itself runs in the service with the browser closed.
+Registration-read and generation failures appear beside the rule and in the attention inbox, with a link back to that rule. The existing alert resolution/deduplication behavior applies. Recurring generation runs in the service with the browser closed, and its failures can reach you as push alerts when Rules is on in the Notifications card (see [Push alerts](#push-alerts)).
 
 
 

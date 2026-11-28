@@ -514,28 +514,9 @@ func (d *Dispatcher) stepChannel(
 		return
 	}
 
-	var partial *PartialError
 	switch {
 	case err == nil:
 		d.recordSentWithFallback(ctx, name, ids, now)
-		d.clearPending(name, ids)
-	case errors.As(err, &partial) && len(partial.Sent) > 0:
-		d.recordSentWithFallback(ctx, name, partial.Sent, now)
-		failed := partial.Failed
-		if len(failed) == 0 {
-			sentSet := make(map[string]bool, len(partial.Sent))
-			for _, id := range partial.Sent {
-				sentSet[id] = true
-			}
-			for _, id := range ids {
-				if !sentSet[id] {
-					failed = append(failed, id)
-				}
-			}
-		}
-		if len(failed) > 0 {
-			d.recordFailed(ctx, name, failed, delivered, err, now)
-		}
 		d.clearPending(name, ids)
 	case errors.Is(err, ErrChannelUnavailable):
 		// Record offline state so a fallback channel (e.g. Web Push) can cover
