@@ -138,6 +138,26 @@ func TestApplySavedKeepsCoupledKeys(t *testing.T) {
 	}
 }
 
+func TestApplySavedKeepsCoupledKeysWithStaleKnownKey(t *testing.T) {
+	c := Default()
+	c.Groups = []string{"a@g.us", "b@g.us"}
+	c.Sell.GroupCount = 2
+	skipped := c.ApplySaved(Settings{
+		"sell.groups":      raw([]string{"a@g.us"}),
+		"sell.group_count": raw(0),
+		"sell.post_gap":    raw(1), // too short; forces fallback
+	})
+	if len(skipped) != 1 || skipped["sell.post_gap"] == nil {
+		t.Fatalf("skipped = %v, want only sell.post_gap", skipped)
+	}
+	if !slices.Equal(c.Sell.Groups, []string{"a@g.us"}) || c.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c.Sell)
+	}
+	if c.File().Sell.GroupCount != 2 || len(c.File().Sell.Groups) != 0 {
+		t.Fatalf("file sell = %+v", c.File().Sell)
+	}
+}
+
 func TestUpdateSwapsLive(t *testing.T) {
 	c := Default()
 	c.ApplySaved(Settings{"sell.show_price": raw(false)})

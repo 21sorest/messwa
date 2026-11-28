@@ -331,7 +331,22 @@ func (c *Config) ApplySaved(saved Settings) (skipped map[string]error) {
 	n, err := c.WithSettings(known)
 	if err != nil {
 		keep := Settings{}
+		// Try sell.groups and sell.group_count together first: validateSell
+		// forbids both being set, so trying sell.groups alone fails when the
+		// file has group_count > 0.
+		if g, okG := known["sell.groups"]; okG {
+			if gc, okGC := known["sell.group_count"]; okGC {
+				keep["sell.groups"], keep["sell.group_count"] = g, gc
+				if _, err := c.WithSettings(keep); err != nil {
+					delete(keep, "sell.groups")
+					delete(keep, "sell.group_count")
+				}
+			}
+		}
 		for _, k := range SettingKeys() {
+			if _, kept := keep[k]; kept {
+				continue
+			}
 			v, ok := known[k]
 			if !ok {
 				continue
