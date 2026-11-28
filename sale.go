@@ -407,6 +407,15 @@ type turn struct {
 	// payUntil limits the turn for a queued buyer, who may also reply "not
 	// interested". Zero waits until the meal ends.
 	payUntil time.Time
+	// since, when set, opens the payment window at an earlier prompt. A
+	// buyer whose turn ran out before their screenshot arrived gets a new
+	// turn in which that screenshot still counts.
+	since time.Time
+	// replay returns messages the buyer sent before this turn started
+	// listening. The turn judges them as if they had just come in. It runs
+	// after the handler is registered, so nothing falls between the two;
+	// a message seen both ways is judged once.
+	replay func() []*events.Message
 	// amounts are more prices the buyer may pay besides d.Amount, all at or
 	// above the floor. reprice changes the reservation to the one they paid
 	// before it is claimed, so the ledger records it.
@@ -431,7 +440,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	defer cancel()
 	var armedAt time.Time
 	var err error
-	if s.armGuard != nil && len(t.prompt) > 0 {
+	if s.armGuard != nil && (len(t.prompt) > 0 || !t.since.IsZero()) {
 		armedAt, err = s.armGuard(ctx, func() (time.Time, error) { return t.arm(ctx, d) })
 	} else {
 		armedAt, err = t.arm(ctx, d)
@@ -442,6 +451,9 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	// WhatsApp event timestamps have second precision. Start at the next second
 	// so messages from just before the first arming cannot qualify.
 	armedAt = armedAt.Add(time.Second)
+	if !t.since.IsZero() && t.since.Before(armedAt) {
+		armedAt = t.since
+	}
 	queued := !t.payUntil.IsZero()
 	// payUntil is when the turn ends: the deadline the buyer was given plus
 	// payGrace, but never past the meal's end.
@@ -629,7 +641,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 		}
 		return false
 	}
-	handler := s.conn.AddEventHandler(func(evt any) {
+	onEvent := func(evt any) {
 		if s.diagnostics {
 			switch e := evt.(type) {
 			case *events.Connected:
@@ -780,7 +792,8 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 		// Screenshots that counted toward the price keep the sale marked as
 		// paid by image, not bank-verified.
 		finish(e, false, paidAmount, paidPaise > 0)
-	})
+	}
+	handler := s.conn.AddEventHandler(onEvent)
 	defer s.conn.RemoveEventHandler(handler)
 	// yield gives the turn up early, unless a payment is already being
 	// handled.
@@ -805,6 +818,12 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			return errBuyerDropped
 		}
 	default:
+	}
+	if len(t.prompt) == 0 && t.prompting != nil {
+		// A late payer's turn: the prompt went out on their first turn.
+		if _, err := t.prompting(ctx); err != nil {
+			return err
+		}
 	}
 	if len(t.prompt) > 0 {
 		send := true
@@ -842,6 +861,11 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	}
 	s.log.Info("armed meal delivery; only a new payment message from the selected buyer can trigger it, and payment is assumed, not bank-verified",
 		"date", d.Date, "meal", d.Meal, "amount", d.Amount, "ends", s.end.Format(time.RFC3339))
+	if t.replay != nil {
+		for _, e := range t.replay() {
+			onEvent(e)
+		}
+	}
 	// waitDelivery covers a delivery already under way when the turn would
 	// otherwise end: its outcome decides the turn.
 	waitDelivery := func(fallback error) error {
@@ -936,6 +960,18 @@ type saleJournal interface {
 type quoteJournal interface {
 	accepts(buyer types.JID, agreed string) []string
 	reprice(ctx context.Context, d store.Delivery, amount string) (store.Delivery, error)
+}
+
+// lateJournal is a journal that can give the turn back to a buyer whose
+// turn ran out before their payment arrived.
+type lateJournal interface {
+	// lateTurn reports whether buyer is back for that reason, the prompt
+	// their payment window opens at, and the messages they sent while
+	// waiting for the turn.
+	lateTurn(buyer types.JID) (since time.Time, replay func() []*events.Message, ok bool)
+	// latePaidRefund records a refund for buyer if they said or showed
+	// they paid after their turn ran out and someone else got the meal.
+	latePaidRefund(ctx context.Context, buyer types.JID)
 }
 
 // dropJournal is a journal whose active turn holder can be dropped early,
@@ -1069,6 +1105,16 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 			if qj, ok := j.(quoteJournal); ok {
 				t.amounts, t.reprice = qj.accepts(buyer, amount), qj.reprice
 			}
+			if lj, ok := j.(lateJournal); ok {
+				if since, replay, late := lj.lateTurn(buyer); late {
+					// They already have the prompt and the QR and say they
+					// paid: listen again from that first prompt instead of
+					// asking them to pay a second time.
+					s.log.Info("giving the turn back to a buyer who paid after it ran out", "buyer", buyer, "since", since.Format(time.RFC3339))
+					t.prompt, t.payQR = nil, false
+					t.since, t.replay = since, replay
+				}
+			}
 		}
 		if dj, ok := j.(dropJournal); ok {
 			t.drop = dj.watchDrop(buyer)
@@ -1088,6 +1134,13 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 			waiting := q.closeAndDrain()
 			if s.others != nil {
 				waiting = append(waiting, s.others()...)
+			}
+			if lj, ok := j.(lateJournal); ok {
+				// Before keep: a pool passes buyers it keeps to another
+				// meal, and a late payer owed a refund must stay here.
+				for _, b := range waiting {
+					lj.latePaidRefund(notifyCtx, b)
+				}
 			}
 			if s.keep != nil {
 				waiting = s.keep(notifyCtx, waiting)

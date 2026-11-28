@@ -411,7 +411,7 @@ func TestSellTaskRepostsPauseWhileBuyerHoldsTurn(t *testing.T) {
 		time.Sleep(6 * time.Minute)
 		synctest.Wait()
 
-		// Buyer A replies and starts their 2-minute payment turn.
+		// Buyer A replies and starts their payment turn.
 		f.conn.emit(f.reply(buyerA, "interested"))
 		synctest.Wait()
 		p := groupPosts(f.conn, f.group)

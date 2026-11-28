@@ -374,6 +374,11 @@ func (m *sellManager) passOn(ctx context.Context, t store.SellTask) map[string]b
 		return moved
 	}
 	for _, b := range buyers {
+		if b.Refund != "" {
+			// They paid this task and are owed it back; another meal
+			// would ask them to pay again.
+			continue
+		}
 		to := mates[0].ID
 		switch b.State {
 		case store.BuyerQueued:

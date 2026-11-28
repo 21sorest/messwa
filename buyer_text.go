@@ -35,7 +35,7 @@ var pick = func(n int) int { return rand.IntN(n) }
 
 // payTurn is how long a buyer asked to pay has before the next buyer gets
 // the turn.
-const payTurn = 2 * time.Minute
+const payTurn = 5 * time.Minute
 
 // payGrace keeps a turn open past payTurn for a payment sent on the last
 // second. WhatsApp timestamps round down to the second and messages can

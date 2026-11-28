@@ -1012,6 +1012,9 @@ function openBuyerSheet(v, key, keep) {
   restore();
 }
 
+// PAY_TURN is a buyer's payment turn in seconds, payTurn in buyer_text.go.
+const PAY_TURN = 300;
+
 // buyerStatus says in words where the buyer stands, with the amount or a
 // countdown beside it and, for a timer, a bar that drains.
 function buyerStatus(b, v, l) {
@@ -1025,7 +1028,7 @@ function buyerStatus(b, v, l) {
   } else if (b.state === 'offered') {
     [tone, title] = ['grn', `ASKED TO PAY ${rup(b.asked || b.agreed)}`];
     body = 'Waiting for their WhatsApp Pay payment. The QR goes out once it is read.';
-    if (b.pay_until) [from, until] = [b.pay_until - 120, b.pay_until];
+    if (b.pay_until) [from, until] = [b.pay_until - PAY_TURN, b.pay_until];
   } else if (b.state === 'negotiating' && b.quiet_until) {
     [tone, title] = ['blue', 'HAGGLING · TIMES OUT IN'];
     body = 'If they stay quiet this long, the bot drops them. Each bot reply restarts the clock.';
