@@ -119,11 +119,12 @@ paint(() => {
       b.setAttribute('aria-label', `${name} ends`);
       const hhmm = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
       const update = () => {
-        for (const x of [a, b]) {
-          x.classList.toggle('red', !hhmm(x.value));
-          if (hhmm(x.value)) badTimes.delete(x); else badTimes.add(x);
-        }
-        if (!hhmm(a.value) || !hhmm(b.value)) { repaint(); return; }
+        for (const x of [a, b]) x.classList.toggle('red', !hhmm(x.value));
+        // The row saves as a pair, so a good time beside a bad one is held
+        // too, or the repaint would put the old one back.
+        if (!hhmm(a.value) || !hhmm(b.value)) { badTimes.add(a).add(b); repaint(); return; }
+        badTimes.delete(a);
+        badTimes.delete(b);
         set('meals.times', Object.assign(clone(draft['meals.times']), { [name]: { starts: a.value, ends: b.value } }));
       };
       a.addEventListener('change', update);
