@@ -69,6 +69,12 @@ function restartTag(id, key) {
 restartTag('messRestart', 'messes.veg_only');
 
 let mealInputs = null;
+// Meal time inputs holding text that isn't HH:MM. They aren't in draft,
+// so Save would quietly drop them.
+const badTimes = new Set();
+pending = () => badTimes.size > 0;
+beforeSave = () => (badTimes.size ? 'Write meal times as HH:MM, like 07:30.' : '');
+onReset = (afterSave) => { if (!afterSave) badTimes.clear(); };
 paint(() => {
   const times = draft['meals.times'];
   const bars = [el('div', 'axis')];
@@ -113,9 +119,11 @@ paint(() => {
       b.setAttribute('aria-label', `${name} ends`);
       const hhmm = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
       const update = () => {
-        a.classList.toggle('red', !hhmm(a.value));
-        b.classList.toggle('red', !hhmm(b.value));
-        if (!hhmm(a.value) || !hhmm(b.value)) return;
+        for (const x of [a, b]) {
+          x.classList.toggle('red', !hhmm(x.value));
+          if (hhmm(x.value)) badTimes.delete(x); else badTimes.add(x);
+        }
+        if (!hhmm(a.value) || !hhmm(b.value)) { repaint(); return; }
         set('meals.times', Object.assign(clone(draft['meals.times']), { [name]: { starts: a.value, ends: b.value } }));
       };
       a.addEventListener('change', update);
@@ -127,9 +135,10 @@ paint(() => {
   }
   for (const [name, [a, b]] of Object.entries(mealInputs)) {
     const t = times[name] || { starts: '', ends: '' };
-    if (document.activeElement !== a) { a.value = t.starts; a.classList.remove('red'); }
-    if (document.activeElement !== b) b.value = t.ends;
-    if (document.activeElement !== b) b.classList.toggle('red', !!t.starts && clock(t.ends) <= clock(t.starts));
+    // A time that isn't HH:MM yet stays as typed until it's fixed or undone.
+    const keep = (x) => document.activeElement === x || badTimes.has(x);
+    if (!keep(a)) { a.value = t.starts; a.classList.remove('red'); }
+    if (!keep(b)) { b.value = t.ends; b.classList.toggle('red', !!t.starts && clock(t.ends) <= clock(t.starts)); }
   }
 });
 
