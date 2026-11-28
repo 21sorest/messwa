@@ -40,7 +40,7 @@ var Vars = []Var{
 	{"ends", "2:30", "When the sale stops", false},
 	{"left", "25 min", "Time left until the sale stops", false},
 	{"was", "40", "The price the bot asked before this one", true},
-	{"wait", "2 min", "How long a buyer has to pay before the next one gets a turn", false},
+	{"wait", "5 min", "How long a buyer has to pay before the next one gets a turn", false},
 	{"paid", "3", "What the buyer's payment screenshots add up to so far", false},
 	{"short", "32", "How much more the buyer still has to pay", false},
 }

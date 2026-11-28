@@ -64,7 +64,7 @@ func TestBuyerTextStyle(t *testing.T) {
 	if got := testLines("veg", "tmrw").opening(30); len(got) != 1 || !strings.HasSuffix(got[0], ", its for tmrw") {
 		t.Errorf("opening for tomorrow = %q", got)
 	}
-	if got := testLines("veg", "").queued(30); got[1] != "someone else is paying rn, if they dont in 2 min its yours" {
+	if got := testLines("veg", "").queued(30); got[1] != "someone else is paying rn, if they dont in 5 min its yours" {
 		t.Errorf("queued = %q", got)
 	}
 }
