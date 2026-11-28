@@ -116,7 +116,7 @@ func TestSetPricesRaisedFloorKeepsQuotesAndDeals(t *testing.T) {
 		}
 		// A never pays. B unpauses and takes the ₹45 already quoted before
 		// the floor rose, and their payment gets the meal.
-		time.Sleep(3 * time.Minute)
+		time.Sleep(payTurn + time.Minute)
 		settle()
 		if b := buyerState(t, f, id, buyerB); b.State != store.BuyerOffered || b.Amount != "45.00" {
 			t.Fatalf("B = %+v", b)

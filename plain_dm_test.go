@@ -279,7 +279,7 @@ func TestSellTaskAcceptsPlainDMs(t *testing.T) {
 				t.Fatalf("QR sent without a matching payment from the buyer: %+v", msg)
 			}
 		}
-		// A's two minutes run out; B gets the same prompt and pays.
+		// A's turn runs out; B gets the same prompt and pays.
 		time.Sleep(payTurn + payGrace)
 		synctest.Wait()
 		if got := sentTo(f.conn.messages(), buyerB); len(got) != 3 || got[0].text != "ok 1" {

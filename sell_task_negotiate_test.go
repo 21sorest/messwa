@@ -1173,7 +1173,7 @@ func TestNegotiationResumesPausedBuyersAfterHolderTimesOut(t *testing.T) {
 			t.Fatalf("B got %q while A held the turn", toB)
 		}
 
-		// A lets the 2-minute turn expire; B immediately wakes up and is asked to pay 50.
+		// A lets their turn expire; B immediately wakes up and is asked to pay 50.
 		time.Sleep(payTurn + payGrace + time.Second)
 		settle()
 		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerTimedOut {
@@ -1217,7 +1217,7 @@ func TestNegotiationPausedTimersFrozenDuringTurn(t *testing.T) {
 		time.Sleep(nudgeAfter / 2)
 		synctest.Wait()
 
-		// A reserves the meal for the full 2-minute payment turn (longer than
+		// A reserves the meal for the full payment turn (longer than
 		// both nudgeAfter and NegotiationSilence).
 		f.conn.emit(f.reply(buyerA, "40?"))
 		settle()

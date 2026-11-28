@@ -138,7 +138,7 @@ func TestScreenshotShortThenTopUp(t *testing.T) {
 }
 
 // TestScreenshotPartialPayerKeepsTurn keeps a buyer who paid part of the
-// price on their turn past the usual two minutes, so the meal doesn't go
+// price on their turn past the usual payment turn, so the meal doesn't go
 // to the next buyer while their money is in.
 func TestScreenshotPartialPayerKeepsTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestScreenshotPartialPayerKeepsTurn(t *testing.T) {
 				t.Fatalf("B was asked to pay while A had paid part: %q", texts(sentTo(f.conn.messages(), buyerB)))
 			}
 		}
-		// The rest, well past the two minutes, still sells the meal.
+		// The rest, well past the payment turn, still sells the meal.
 		f.shot(buyerA, "rs32")
 		if got := texts(sentTo(f.conn.messages(), buyerA)); got[len(got)-1] != "[QR]" {
 			t.Fatalf("A's late top-up got %q, want the meal QR", got)
@@ -429,8 +429,8 @@ func TestScreenshotDuplicateLearnsKeys(t *testing.T) {
 	})
 }
 
-// TestScreenshotTopUpWhileReading takes a top-up sent after the two
-// minutes while the first screenshot is still being read.
+// TestScreenshotTopUpWhileReading takes a top-up sent after the turn's
+// deadline while the first screenshot is still being read.
 func TestScreenshotTopUpWhileReading(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, r := screenshotFixture(t, map[string]payshot.Receipt{
@@ -445,9 +445,10 @@ func TestScreenshotTopUpWhileReading(t *testing.T) {
 		f.startPaying(ctx, buyerA)
 		f.conn.emit(f.reply(buyerB, "me too"))
 		synctest.Wait()
-		time.Sleep(90 * time.Second)
+		time.Sleep(payTurn + payGrace - 30*time.Second)
 		f.shot(buyerA, "rs3")
-		// The two minutes end while ₹3 is still being read.
+		// The turn ends while ₹3 is still being read; the top-up comes
+		// after the deadline.
 		time.Sleep(40 * time.Second)
 		f.shot(buyerA, "rs32")
 		close(r.gates["rs3"])
