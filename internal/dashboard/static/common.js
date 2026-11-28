@@ -678,6 +678,53 @@ function saveSettings(fn) {
   return run;
 }
 
+// checkPush makes sure this browser only gets push alerts for the account
+// signed in here. If the browser has a subscription, the server is asked
+// whether it belongs to this user; if it belonged to someone else the
+// server drops it. When the answer is no (or there's no active session),
+// the browser unsubscribes too, so nothing for another account can reach
+// it. It resolves to {sub, mine}: sub is the subscription left (or null),
+// mine is false when it was dropped and null when the check couldn't run.
+// Pages share one check per load; force runs it again.
+let pushCheck = null;
+function checkPush(force) {
+  if (!pushCheck || force) pushCheck = (async () => {
+    if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return { sub: null, mine: null };
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return { sub: null, mine: null };
+    let mine = null;
+    let devices = 0;
+    try {
+      const m = await fetch('api/me', { cache: 'no-store' });
+      if (m.status === 401 || m.status === 403) mine = false;
+      else if (m.ok) {
+        const r = await fetch('api/push/check', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': (await m.json()).csrf },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          mine = !!d.subscribed;
+          devices = d.devices || 0;
+        } else if (r.status === 401 || r.status === 403) mine = false;
+      }
+    } catch { /* offline: leave it, the next load checks again */ }
+    if (mine !== false) return { sub, mine, devices };
+    await sub.unsubscribe().catch(() => {});
+    if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(() => {});
+    return { sub: null, mine: false, devices };
+  })().catch(() => ({ sub: null, mine: null }));
+  return pushCheck;
+}
+// Every signed-in page checks once as it loads. The sign-in page checks
+// right after signing in instead (login.js).
+if (typeof document !== 'undefined' && !/\/(login|signup)\.html$/.test(location.pathname)) {
+  document.addEventListener('DOMContentLoaded', () => { checkPush(); });
+}
+
 // signOut ends the session. It first stops push alerts on this browser so
 // the next person to sign in here doesn't get them. That part gives up
 // after a few seconds; signing out never waits on it.

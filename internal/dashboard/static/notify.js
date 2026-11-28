@@ -372,6 +372,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     return navigator.serviceWorker.register('sw.js', { scope: './' });
   }
 
+  let pushLoaded = false; // the first load shares the page's checkPush
   async function loadPush() {
     let subscribed = false;
     if (supported) {
@@ -381,8 +382,13 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
         const k = await kr.json();
         key = k.key || '';
         devices = k.devices || 0;
-        const reg = await navigator.serviceWorker.getRegistration();
-        let sub = reg ? await reg.pushManager.getSubscription() : null;
+        // checkPush (common.js) drops a subscription that isn't this
+        // account's, or that the server no longer has, so the switch never
+        // shows another account's alerts as on. It never claims one.
+        const c = await checkPush(pushLoaded);
+        pushLoaded = true;
+        let sub = c.sub;
+        if (c.mine) devices = c.devices || devices;
         // A key change on the server orphans old subscriptions. Drop this
         // one and, if alerts were already allowed, sign up again quietly.
         if (sub && key && !sameKey(sub.options && sub.options.applicationServerKey, key)) {
@@ -390,17 +396,14 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
           await sub.unsubscribe().catch(() => {});
           sub = null;
           if (Notification.permission === 'granted') {
-            sub = await within(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(key) }), 15000, '');
+            const reg = await navigator.serviceWorker.getRegistration();
+            const fresh = await within(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(key) }), 15000, '');
+            const r = await send('POST', 'api/push', fresh.toJSON());
+            devices = r.devices || devices;
+            sub = fresh;
           }
         }
-        // Tell the server again: it may have pruned this one, or someone
-        // else may have signed in on this browser since. The switch only
-        // reads On once the server has it.
-        if (sub && Notification.permission === 'granted') {
-          const r = await send('POST', 'api/push', sub.toJSON());
-          devices = r.devices || devices;
-          subscribed = true;
-        }
+        subscribed = !!sub && Notification.permission === 'granted';
       } catch { /* the switch stays off */ }
     }
     push = pushState({ supported, ios, standalone, permission: supported ? Notification.permission : 'default', subscribed });

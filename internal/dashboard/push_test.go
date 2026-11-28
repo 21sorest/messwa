@@ -96,6 +96,7 @@ func TestPushAuthAndCSRF(t *testing.T) {
 		{"GET", "/api/push"},
 		{"POST", "/api/push"},
 		{"DELETE", "/api/push"},
+		{"POST", "/api/push/check"},
 		{"POST", "/api/push/test"},
 	} {
 		req, _ := http.NewRequest(tc.method, d.URL+tc.path, strings.NewReader(`{}`))
@@ -126,6 +127,11 @@ func TestPushAuthAndCSRF(t *testing.T) {
 	if r := pending.get(t, "/api/push", nil); r.StatusCode != http.StatusForbidden {
 		t.Errorf("pending GET /api/push: %d, want 403", r.StatusCode)
 	}
+	res = pending.send(t, "POST", "/api/push/check", map[string]string{"endpoint": "https://fcm.googleapis.com/fcm/send/pending"})
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("pending POST /api/push/check: %d, want 403", res.StatusCode)
+	}
 
 	// Mutating endpoints enforce CSRF token and same-origin.
 	member := d.as(t, accounts.Member)
@@ -133,6 +139,7 @@ func TestPushAuthAndCSRF(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{"POST", "/api/push"},
 		{"DELETE", "/api/push"},
+		{"POST", "/api/push/check"},
 		{"POST", "/api/push/test"},
 	} {
 		member.csrf = ""
@@ -360,7 +367,7 @@ func TestPushLifecycleAndUserScoping(t *testing.T) {
 		t.Fatalf("u2 deleted u1's subscription: u1 devices=%d", state.Devices)
 	}
 
-	// u2 re-subscribing the same endpoint moves ownership from u1 to u2.
+	// u2 re-subscribing the same endpoint moves ownership from u1 to u2 (one row, one owner).
 	res = u2.send(t, "POST", "/api/push", map[string]any{
 		"endpoint": ep,
 		"keys":     map[string]string{"p256dh": p256, "auth": auth},
@@ -373,6 +380,14 @@ func TestPushLifecycleAndUserScoping(t *testing.T) {
 	u1.get(t, "/api/push", &state)
 	if state.Devices != 0 {
 		t.Fatalf("u1 still has moved device: %d", state.Devices)
+	}
+	u1Subs, err := st.PushSubscriptions(context.Background(), u1.user.ID)
+	if err != nil || len(u1Subs) != 0 {
+		t.Fatalf("u1 subs after move = %+v, %v; want empty", u1Subs, err)
+	}
+	u2Subs, err := st.PushSubscriptions(context.Background(), u2.user.ID)
+	if err != nil || len(u2Subs) != 1 || u2Subs[0].Endpoint != ep || u2Subs[0].UserID != u2.user.ID {
+		t.Fatalf("u2 subs after move = %+v, %v; want single sub owned by u2", u2Subs, err)
 	}
 
 	// u2 deletes their own endpoint.
@@ -638,6 +653,7 @@ func TestPushNilStoreGuard(t *testing.T) {
 		{"GET", "/api/push", nil},
 		{"POST", "/api/push", map[string]any{}},
 		{"DELETE", "/api/push", map[string]any{}},
+		{"POST", "/api/push/check", map[string]any{}},
 		{"POST", "/api/push/test", nil},
 	} {
 		var res *http.Response
@@ -686,5 +702,165 @@ func TestPushSubscribeCallsPushNotifier(t *testing.T) {
 	}
 	if dev.subscribed != 1 {
 		t.Fatalf("PushSubscribed calls = %d, want 1", dev.subscribed)
+	}
+}
+
+func TestPushCheckValidation(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	d := startDashboard(t, cfg, st, mcpserver.New(cfg, st, nil), NewHub())
+	c := d.as(t, accounts.Member)
+
+	cases := map[string]struct {
+		endpoint string
+		wantErr  string
+	}{
+		"empty endpoint": {"", "Endpoint is required"},
+		"http endpoint":  {"http://fcm.googleapis.com/fcm/send/1", "Endpoint must be a push service URL"},
+		"unknown host":   {"https://push.example/1", "Endpoint must be a push service URL"},
+		"ssrf suffix":    {"https://fcm.googleapis.com.evil.test/", "Endpoint must be a push service URL"},
+		"ssrf port":      {"https://fcm.googleapis.com:8443/", "Endpoint must be a push service URL"},
+		"ssrf userinfo":  {"https://user@fcm.googleapis.com/", "Endpoint must be a push service URL"},
+		"long endpoint":  {"https://fcm.googleapis.com/" + strings.Repeat("a", maxPushEndpoint), "Endpoint is too long"},
+	}
+	for name, tc := range cases {
+		res := c.send(t, "POST", "/api/push/check", map[string]string{"endpoint": tc.endpoint})
+		var errResp map[string]string
+		json.NewDecoder(res.Body).Decode(&errResp)
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", name, res.StatusCode)
+		}
+		if errResp["error"] != tc.wantErr {
+			t.Errorf("%s: error = %q, want %q", name, errResp["error"], tc.wantErr)
+		}
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", name, cc)
+		}
+	}
+}
+
+func TestPushCheckOwnershipAndPrivacy(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	ms := mcpserver.New(cfg, st, nil)
+
+	var (
+		mu   sync.Mutex
+		hits = map[string]int{}
+	)
+	pushSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushSrv.Close()
+
+	savedClient := pushHTTPClient
+	pushHTTPClient = pushSrv.Client()
+	t.Cleanup(func() { pushHTTPClient = savedClient })
+
+	pushSrvURL, err := url.Parse(pushSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedAllowHost := allowPushHost
+	allowPushHost = func(hostPort string) bool { return hostPort == pushSrvURL.Host }
+	t.Cleanup(func() { allowPushHost = savedAllowHost })
+
+	d := startDashboard(t, cfg, st, ms, NewHub())
+	userA := d.as(t, accounts.Member)
+	userB := d.as(t, accounts.Admin)
+
+	epA := pushSrv.URL + "/ep-a"
+	epB := pushSrv.URL + "/ep-b"
+	p256A, authA := testSubKeys(t)
+	p256B, authB := testSubKeys(t)
+
+	// A subscribes endpoint E (/ep-a); B has their own separate device (/ep-b).
+	res := userA.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": epA,
+		"keys":     map[string]string{"p256dh": p256A, "auth": authA},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("userA subscribe: %d", res.StatusCode)
+	}
+	res = userB.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": epB,
+		"keys":     map[string]string{"p256dh": p256B, "auth": authB},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("userB subscribe: %d", res.StatusCode)
+	}
+
+	// A checks own endpoint E -> subscribed true, row kept.
+	res = userA.send(t, "POST", "/api/push/check", map[string]string{"endpoint": epA})
+	var chk pushCheckResp
+	json.NewDecoder(res.Body).Decode(&chk)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !chk.Subscribed || chk.Devices != 1 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("userA check own = %d %+v cc=%q", res.StatusCode, chk, res.Header.Get("Cache-Control"))
+	}
+	if subs, err := st.PushSubscriptions(context.Background(), userA.user.ID); err != nil || len(subs) != 1 {
+		t.Fatalf("userA subs after own check = %+v, %v", subs, err)
+	}
+
+	// Unknown endpoint -> subscribed false, nothing changes.
+	res = userB.send(t, "POST", "/api/push/check", map[string]string{"endpoint": pushSrv.URL + "/unknown"})
+	chk = pushCheckResp{}
+	json.NewDecoder(res.Body).Decode(&chk)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || chk.Subscribed || chk.Devices != 1 {
+		t.Fatalf("userB check unknown = %d %+v", res.StatusCode, chk)
+	}
+	if n, _ := st.CountPushSubscriptions(context.Background(), userA.user.ID); n != 1 {
+		t.Fatalf("userA count after unknown check = %d, want 1", n)
+	}
+	if n, _ := st.CountPushSubscriptions(context.Background(), userB.user.ID); n != 1 {
+		t.Fatalf("userB count after unknown check = %d, want 1", n)
+	}
+
+	// B checks A's endpoint E -> subscribed false, A's row is gone, B's count unchanged.
+	res = userB.send(t, "POST", "/api/push/check", map[string]string{"endpoint": epA})
+	chk = pushCheckResp{}
+	json.NewDecoder(res.Body).Decode(&chk)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || chk.Subscribed || chk.Devices != 1 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("userB check A's endpoint = %d %+v cc=%q", res.StatusCode, chk, res.Header.Get("Cache-Control"))
+	}
+	if subs, err := st.PushSubscriptions(context.Background(), userA.user.ID); err != nil || len(subs) != 0 {
+		t.Fatalf("userA subs after userB check = %+v, %v; want empty", subs, err)
+	}
+	if subs, err := st.PushSubscriptions(context.Background(), userB.user.ID); err != nil || len(subs) != 1 || subs[0].Endpoint != epB {
+		t.Fatalf("userB subs after foreign check = %+v, %v; want only [%s]", subs, err, epB)
+	}
+
+	// Sending an alert to A does not hit E (A has 0 subscriptions).
+	sender, err := webpush.New(context.Background(), cfg.Push, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender.SetHTTPClient(pushSrv.Client())
+	sendRes, err := sender.SendToUser(context.Background(), userA.user.ID, webpush.Message{
+		Title: "Refund due",
+		Body:  "Buyer Alice",
+		Tag:   "messwa-refund",
+		URL:   "sales.html",
+		ID:    "refund-1",
+	})
+	if err != nil {
+		t.Fatalf("SendToUser(userA): %v", err)
+	}
+	if sendRes.Total != 0 || sendRes.Sent != 0 {
+		t.Fatalf("SendToUser(userA) = %+v, want Total=0 Sent=0", sendRes)
+	}
+	mu.Lock()
+	epAHits := hits["/ep-a"]
+	mu.Unlock()
+	if epAHits != 0 {
+		t.Fatalf("push service received %d hits for revoked endpoint /ep-a, want 0", epAHits)
 	}
 }

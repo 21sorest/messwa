@@ -48,6 +48,11 @@ type pushDevicesResp struct {
 	Devices int `json:"devices"`
 }
 
+type pushCheckResp struct {
+	Subscribed bool `json:"subscribed"`
+	Devices    int  `json:"devices"`
+}
+
 type pushTestResp struct {
 	Sent   int `json:"sent"`
 	Pruned int `json:"pruned"`
@@ -175,6 +180,36 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 			return
 		}
 		writeJSON(w, r, pushDevicesResp{Devices: n})
+	}))
+
+	mux.Handle("POST /api/push/check", member(func(w http.ResponseWriter, r *http.Request) {
+		if srv.Store() == nil {
+			jsonError(w, "Push notifications are unavailable", http.StatusInternalServerError)
+			return
+		}
+		var in struct {
+			Endpoint string `json:"endpoint"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		endpoint, err := validatePushEndpoint(in.Endpoint)
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		uid := accounts.UserFrom(r.Context()).ID
+		owned, err := srv.Store().CheckPushEndpoint(r.Context(), uid, endpoint)
+		if err != nil {
+			jsonError(w, "Could not check push subscription", http.StatusInternalServerError)
+			return
+		}
+		n, err := srv.Store().CountPushSubscriptions(r.Context(), uid)
+		if err != nil {
+			jsonError(w, "Could not count push subscriptions", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, r, pushCheckResp{Subscribed: owned, Devices: n})
 	}))
 
 	mux.Handle("POST /api/push/test", member(func(w http.ResponseWriter, r *http.Request) {

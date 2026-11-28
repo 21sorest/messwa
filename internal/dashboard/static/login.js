@@ -34,6 +34,9 @@ if (typeof document !== 'undefined') {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      // This browser may still hold another account's push subscription.
+      // Drop it unless it's this account's; give up after a few seconds.
+      await Promise.race([checkPush(true), new Promise((ok) => setTimeout(ok, 3000))]);
       location.href = d.status === 'active' ? nextPage(location.search, location.hash) : 'welcome.html';
     } catch (x) {
       err.textContent = x.message;

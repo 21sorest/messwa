@@ -66,13 +66,11 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
 
   // The bell shows only where push works and this device isn't getting it.
   bell.textContent = home ? 'Alert me on this device' : 'ALERT ME';
-  (async () => {
-    if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return;
-    try {
-      const reg = await navigator.serviceWorker.getRegistration();
-      bell.hidden = !!(reg && await reg.pushManager.getSubscription());
-    } catch { bell.hidden = false; }
-  })();
+  if ('serviceWorker' in navigator && typeof PushManager !== 'undefined') {
+    // checkPush (common.js) first drops a subscription that isn't this
+    // account's, so the bell reflects this user.
+    checkPush().then((c) => { bell.hidden = !!c.sub; });
+  }
 
   const target = (item) => item.account ? 'account.html'
     : item.task ? './#attention-sale=' + item.task + (item.buyer ? '&buyer=' + encodeURIComponent(item.buyer) : '')

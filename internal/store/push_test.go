@@ -108,7 +108,7 @@ func TestPushSubscriptions(t *testing.T) {
 		t.Fatalf("same-user upsert: %+v", list[0])
 	}
 
-	// Shared browser sign-in switch: endpoint moves from user 1 to user 2.
+	// Shared browser sign-in switch: endpoint moves from user 1 to user 2 (one row, one owner).
 	if err := st.UpsertPushSubscription(ctx, PushSubscription{
 		UserID:    2,
 		Endpoint:  sub1.Endpoint,
@@ -118,6 +118,13 @@ func TestPushSubscriptions(t *testing.T) {
 		CreatedAt: t2,
 	}); err != nil {
 		t.Fatal(err)
+	}
+	var totalRows int
+	if err := st.boardDB().QueryRowContext(ctx, `SELECT count(*) FROM push_subscriptions WHERE endpoint = ?`, sub1.Endpoint).Scan(&totalRows); err != nil {
+		t.Fatal(err)
+	}
+	if totalRows != 1 {
+		t.Fatalf("rows for moved endpoint = %d, want 1", totalRows)
 	}
 	if n, _ := st.CountPushSubscriptions(ctx, 1); n != 1 {
 		t.Fatalf("user 1 count after move = %d, want 1", n)
@@ -317,5 +324,76 @@ func TestClearAlertDeliveriesForItem(t *testing.T) {
 	u2Push, _ := st.AlertDeliveries(ctx, 2, "web_push")
 	if _, ok := u2Push["wa"]; !ok {
 		t.Fatal("user 2 wa row was deleted")
+	}
+}
+
+func TestCheckPushEndpoint(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	root, err := Open(filepath.Join(dir, "root.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	priv, err := OpenPrivate(filepath.Join(dir, "user-2.db"), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer priv.Close()
+
+	epA1 := "https://push.example/ep-a1"
+	epA2 := "https://push.example/ep-a2"
+	epB := "https://push.example/ep-b"
+	for _, sub := range []PushSubscription{
+		{UserID: 1, Endpoint: epA1, P256dh: "k1", Auth: "a1"},
+		{UserID: 1, Endpoint: epA2, P256dh: "k2", Auth: "a2"},
+		{UserID: 2, Endpoint: epB, P256dh: "k3", Auth: "a3"},
+	} {
+		if err := root.UpsertPushSubscription(ctx, sub); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Owner checking their own endpoint reports owned=true and keeps the row.
+	owned, err := root.CheckPushEndpoint(ctx, 1, epA1)
+	if err != nil || !owned {
+		t.Fatalf("CheckPushEndpoint own = %v, %v; want true, nil", owned, err)
+	}
+	if n, _ := root.CountPushSubscriptions(ctx, 1); n != 2 {
+		t.Fatalf("user 1 count after own check = %d, want 2", n)
+	}
+
+	// Unknown endpoint reports owned=false and leaves all rows untouched.
+	owned, err = priv.CheckPushEndpoint(ctx, 2, "https://push.example/unknown")
+	if err != nil || owned {
+		t.Fatalf("CheckPushEndpoint unknown = %v, %v; want false, nil", owned, err)
+	}
+	if n, _ := root.CountPushSubscriptions(ctx, 1); n != 2 {
+		t.Fatalf("user 1 count after unknown check = %d, want 2", n)
+	}
+	if n, _ := priv.CountPushSubscriptions(ctx, 2); n != 1 {
+		t.Fatalf("user 2 count after unknown check = %d, want 1", n)
+	}
+
+	// Different user checking user 1's endpoint deletes user 1's row without moving ownership.
+	owned, err = priv.CheckPushEndpoint(ctx, 2, epA1)
+	if err != nil || owned {
+		t.Fatalf("CheckPushEndpoint foreign = %v, %v; want false, nil", owned, err)
+	}
+	var rows int
+	if err := root.boardDB().QueryRowContext(ctx, `SELECT count(*) FROM push_subscriptions WHERE endpoint = ?`, epA1).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("foreign endpoint rows remaining = %d, want 0", rows)
+	}
+	// User 1's other subscription is intact; user 2's count is unchanged.
+	u1Subs, err := root.PushSubscriptions(ctx, 1)
+	if err != nil || len(u1Subs) != 1 || u1Subs[0].Endpoint != epA2 {
+		t.Fatalf("user 1 subs after foreign check = %+v, %v; want [%s]", u1Subs, err, epA2)
+	}
+	u2Subs, err := priv.PushSubscriptions(ctx, 2)
+	if err != nil || len(u2Subs) != 1 || u2Subs[0].Endpoint != epB {
+		t.Fatalf("user 2 subs after foreign check = %+v, %v; want [%s]", u2Subs, err, epB)
 	}
 }

@@ -149,6 +149,29 @@ func (s *Store) DeletePushSubscription(ctx context.Context, userID int64, endpoi
 	return err
 }
 
+// CheckPushEndpoint reports whether endpoint belongs to userID. If endpoint is
+// stored for a different user (for example, a shared browser after a sign-in
+// switch), that row is deleted so the previous user no longer receives pushes
+// on this browser, and owned is false. Ownership is never moved to userID.
+func (s *Store) CheckPushEndpoint(ctx context.Context, userID int64, endpoint string) (owned bool, err error) {
+	tx, err := s.boardDB().BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id != ?`, endpoint, userID); err != nil {
+		return false, err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM push_subscriptions WHERE endpoint = ? AND user_id = ?`, endpoint, userID).Scan(&n); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // PrunePushSubscription removes endpoint regardless of user, after a 404 or 410.
 func (s *Store) PrunePushSubscription(ctx context.Context, endpoint string) error {
 	_, err := s.boardDB().ExecContext(ctx, `DELETE FROM push_subscriptions WHERE endpoint = ?`, endpoint)
