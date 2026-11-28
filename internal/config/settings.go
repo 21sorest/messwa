@@ -310,35 +310,59 @@ func (c *Config) WithSettings(saved Settings) (*Config, error) {
 }
 
 // ApplySaved puts saved settings over c's own values, for a command
-// starting up. A key that doesn't fit the file any more, such as a
-// group_count above the groups it now lists, is skipped and returned in
-// skipped with why, so one stale key can't stop messwa starting.
+// starting up. It tries all known saved keys together first so coupled
+// keys (such as sell.groups and sell.group_count) pass together. Only if
+// that fails does it prune keys one at a time. A key that doesn't fit the
+// file any more, such as a group_count above the groups it now lists, is
+// skipped and returned in skipped with why, so one stale key can't stop
+// messwa starting.
 func (c *Config) ApplySaved(saved Settings) (skipped map[string]error) {
-	keep := Settings{}
-	for _, k := range SettingKeys() {
-		v, ok := saved[k]
-		if !ok {
-			continue
-		}
-		keep[k] = v
-		if _, err := c.WithSettings(keep); err != nil {
-			delete(keep, k)
-			if skipped == nil {
-				skipped = map[string]error{}
-			}
-			skipped[k] = err
-		}
-	}
-	for k := range saved {
-		if _, ok := findSetting(k); !ok && !retired[k] {
+	known := Settings{}
+	for k, v := range saved {
+		if _, ok := findSetting(k); ok {
+			known[k] = v
+		} else if !retired[k] {
 			if skipped == nil {
 				skipped = map[string]error{}
 			}
 			skipped[k] = fmt.Errorf("unknown setting")
 		}
 	}
+	n, err := c.WithSettings(known)
+	if err != nil {
+		keep := Settings{}
+		// Try sell.groups and sell.group_count together first: validateSell
+		// forbids both being set, so trying sell.groups alone fails when the
+		// file has group_count > 0.
+		if g, okG := known["sell.groups"]; okG {
+			if gc, okGC := known["sell.group_count"]; okGC {
+				keep["sell.groups"], keep["sell.group_count"] = g, gc
+				if _, err := c.WithSettings(keep); err != nil {
+					delete(keep, "sell.groups")
+					delete(keep, "sell.group_count")
+				}
+			}
+		}
+		for _, k := range SettingKeys() {
+			if _, kept := keep[k]; kept {
+				continue
+			}
+			v, ok := known[k]
+			if !ok {
+				continue
+			}
+			keep[k] = v
+			if _, err := c.WithSettings(keep); err != nil {
+				delete(keep, k)
+				if skipped == nil {
+					skipped = map[string]error{}
+				}
+				skipped[k] = err
+			}
+		}
+		n, _ = c.WithSettings(keep)
+	}
 	file := *c
-	n, _ := c.WithSettings(keep)
 	*c = *n
 	c.file = &file
 	if c.live == nil {

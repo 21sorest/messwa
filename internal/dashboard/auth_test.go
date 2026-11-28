@@ -47,7 +47,7 @@ func startDashboard(t *testing.T, cfg *config.Config, st *store.Store, ms *mcpse
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(Handler(cfg, ms, hub, acc))
+	srv := httptest.NewServer(Handler(cfg, ms, hub, acc, false))
 	t.Cleanup(srv.Close)
 	return &testDash{srv, acc}
 }

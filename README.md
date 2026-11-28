@@ -116,7 +116,7 @@ Until the key has moved, the first admin's portal reads (MCP, the sales page, th
 - Each slot is one listing, showing its price, "?" when none was stated, FREE, or SWAP with the mess wanted. The corners show the diet mark, the meal, and the quantity. The bar along the bottom drains as the meal's serving window runs out. Listings posted in the last 2 minutes shine, and an amber dot means someone other than the seller ticked it.
 - The bottom row sorts by recency or price (click again to flip), filters by diet on Kadamba and Bakul, filters by meal, shows sold and withdrawn listings, and switches to buy requests.
 - Hovering a slot shows the seller, phone, groups, times and the original text. Clicking opens every copy of the post and a button that opens a draft to the seller. Nothing is sent from messwa.
-- SETTINGS in the header opens the [settings page](#settings-page). Its YOU tab picks your messaging app: WhatsApp (`wa.me`) or Beeper Desktop (`beeper://compose/whatsapp/phone/...`). The message button then opens that app. The choice is saved in the browser. Beeper links only work in Beeper Desktop, so phones and tablets always open WhatsApp.
+- The message button opens WhatsApp (`wa.me`). On the [settings page](#settings-page), Advanced has "Open chats in Beeper" to open Beeper Desktop (`beeper://compose/whatsapp/phone/...`) instead. The choice is saved in the browser. Beeper links only work in Beeper Desktop, so phones and tablets always open WhatsApp.
 - With Beeper picked and `dashboard.beeper_db` set, each copy of a post in the listing is also a link to that message in its group (`beeper://select-thread/whatsapp/<room>/<sortKey>`). messwa finds it in Beeper's `index.db`, opened read-only: the room by the group's JID, the message by its timestamp and the seller's ID. Beeper's room IDs and sortKeys are the same on every device, so the database of a Beeper Server on this machine works for Beeper Desktop on a laptop. These groups delete messages after 24 hours, so older copies have no link. In Docker, mount the Beeper data folder with a `compose.override.yaml`:
 
   ```yaml
@@ -153,19 +153,35 @@ The MCP tools are `mark_sell_task_sold`, `add_sell_task_buyer`, `mute_sell_task_
 
 ### Settings page
 
-Everyone edits their own selling settings on the OFFER, REPOST, BUYERS and MESSAGES tabs: the sell-task switch, offer groups, prices in posts, repost rules, buyer policy, handoff, image payments, unsaved chat retention, the monthly target and what the bot says to buyers. These settings are stored in that user's database and apply to their next actions and supported live task settings. New users start with conservative selling defaults, including image payments off and blank WhatsApp Pay payments accepted. Their sell-task switch starts at `[mcp] new_user_sell_tasks`, off unless the operator sets it. File values remain the fallback for the migrated admin. There is no configured phone number or UPI address to migrate: sender identity comes from the user's device and payment prompts use WhatsApp Pay.
+Everyone edits their own selling settings on `settings.html`. They are stored in that user's database and apply to their next actions and supported live task settings. New users start with conservative selling defaults, including image payments off and blank WhatsApp Pay payments accepted. Their sell-task switch starts at `[mcp] new_user_sell_tasks`, off unless the operator sets it. File values remain the fallback for the migrated admin. There is no configured phone number or UPI address to migrate: sender identity comes from the user's device and payment prompts use WhatsApp Pay.
 
-`settings.html` has YOU, OFFER, REPOST, BUYERS and MESSAGES tabs for everyone. The MARKET and CALENDAR tabs change messwa for everyone, so only admins get them:
+The main settings read as one sentence. Each underlined blank opens a picker:
 
-| Tab | Settings |
+> Post my meals in **3 groups**, going up **15 min before it starts**. Sell to **anyone**, **the bot closes the deal**, and haggle **smart**. Take payment by **UPI** 🛡. Repost **when my post gets buried**.
+
+| Blank | Settings |
 | --- | --- |
-| YOU | messaging app (this browser only), `hide_snacks` |
-| OFFER | `[mcp] sell_tasks`, `[sell] groups` or `group_count`, `post_gap`, `show_price`, `mention_extras`, `[sales] monthly_fee`, `[sell] list_at`, `nudge`, with a preview of the group post |
-| REPOST | `[sell] repost`, `repost_messages`, `repost_listings`, `max_reposts` |
-| BUYERS | `[sell] buyers`, `handoff`, `accept_plain_dms`, `message_buy_posts`, `accept_payment_images`, `upi`, `payee_name`, `accept_unreadable_payments`, `[dms] retention` |
-| MESSAGES | `[sell] own_wording`, `messages`: every DM the bot sends a buyer, see [Bot wording](#bot-wording) |
-| MARKET | `[sold]` emojis, closed emojis, words and `admins_count`, `[dedupe] window` |
-| CALENDAR | meal times, `[[seasons]]`, each mess's `veg_only` |
+| groups | `[sell] groups` or `group_count` |
+| going up | `[sell] list_at`, dragged on a time strip around the meal |
+| sell to | `[sell] buyers` |
+| closes the deal | `[sell] handoff` |
+| haggle | `[sell] smart_haggle` |
+| payment | `[sell] accept_payment_images` (UPI or WhatsApp Pay), `upi`, and the payment checks slider (below) |
+| repost | `[sell] repost`, `repost_messages`, `repost_listings`, `max_reposts` |
+
+The payment checks slider has three stops over two settings:
+
+| Stop | `accept_unreadable_payments` | `payee_name` |
+| --- | --- | --- |
+| Trust everything | on | empty |
+| Check screenshots | off | empty |
+| Check name too | off | your banking name |
+
+A saved mix that is none of these (blank notices count and a name is set) stays as it is until the slider moves.
+
+ADVANCED, under the sentence, has the rest: `post_gap`, `show_price`, `mention_extras` with a preview of the group post, `accept_plain_dms`, `message_buy_posts`, `[dms] retention`, `[mcp] sell_tasks`, `nudge`, `hide_snacks`, `[sales] monthly_fee`, Beeper (this browser only) and `[sell] own_wording` with `messages`, see [Bot wording](#bot-wording).
+
+`admin-settings.html` (App settings, under the crown in the avatar menu) changes messwa for everyone, so only admins can open it: `[sold]` emojis, closed emojis, words and `admins_count`, `[dedupe] window`, meal times, `[[seasons]]` and each mess's `veg_only`. Its API is `/api/admin/settings`. `/api/settings` covers only the per-user settings, and saving one page keeps what the other saved.
 
 `hide_snacks` is for people who never register for snacks. With it on, that user's board, day track, meal filter, market pulse, sales page, sell reminders and insights act as if snacks don't exist, so dinner is the next meal after lunch. Their MCP `meal_schedule`, `list_listings` and `my_registrations` leave snacks out, and sell tasks refuse snacks. Listings are still classified the same for everyone; a snacks post stays a snacks post. A sell task already running for snacks keeps running and stays visible until it ends.
 
@@ -173,7 +189,7 @@ Edits wait for SAVE. messwa stores what you save in a `settings` table in the us
 
 Saves made in `run`'s own dashboard apply at once: the next sell task, `sell_task_status` and running tasks' reposts, the sold rule, dedupe, pruning, the sales page target and the insights seasons. Turning sell tasks on or off adds or removes their MCP tools for connected agents. A save made from `messwa dashboard` reaches a running `run` within 30 seconds. `veg_only` shows APPLIES ON RESTART: `run` builds its listing classifier once, when it starts.
 
-**Admins set the meal times for everyone.** The CALENDAR tab's times aren't one account's setting: SAVE writes them to `state/meal-times.json` in the main state directory, and every account uses them at once, with no restart. They decide which meal a post that names none is for, sell task deadlines and the price slide toward a meal's end. A save made from `messwa dashboard` reaches a running `run` within 30 seconds. The page refuses times that overlap, end before they start or don't read as HH:MM. Saving the `config.toml` windows back deletes the file. messwa no longer reads meal times from the mess portal; a `meal-times.json` the old portal sync wrote is kept as the starting times.
+**Admins set the meal times for everyone.** The meal times on App settings aren't one account's setting: SAVE writes them to `state/meal-times.json` in the main state directory, and every account uses them at once, with no restart. They decide which meal a post that names none is for, sell task deadlines and the price slide toward a meal's end. A save made from `messwa dashboard` reaches a running `run` within 30 seconds. The page refuses times that overlap, end before they start or don't read as HH:MM. Saving the `config.toml` windows back deletes the file. messwa no longer reads meal times from the mess portal; a `meal-times.json` the old portal sync wrote is kept as the starting times.
 
 Some things stay in `config.toml`: the listen addresses, `state_dir`, `timezone`, `token_env`, `beeper_db`, the top-level `groups`, and meal keywords and mess names and aliases. If a saved value stops fitting the file, for example a `group_count` above the groups it now lists, messwa logs a warning, skips that value and starts anyway.
 
@@ -654,8 +670,8 @@ paid by image, the sales page shows "By image, not verified" and SOLD ·
 UNVERIFIED, and a sell task ends with a detail that says so.
 
 **Your UPI QR.** With `accept_payment_images` on and `upi` set to your UPI
-ID (BUYERS tab: type it, or 📷 FROM QR reads it from a picture of your UPI
-QR), the pay message asks the buyer to pay on a QR and send the
+ID (settings page, payment blank: type it, or FROM QR reads it from a picture
+of your UPI QR), the pay message asks the buyer to pay on a QR and send the
 screenshot: `ok 50`, `pay on this qr and send the screenshot, ill send the
 meal qr after`. The bot then sends a UPI QR it draws for that buyer, which
 pays your UPI ID exactly the agreed price, with the mess and meal as the
@@ -695,7 +711,7 @@ and the UTR. A free AI Studio key is enough. Then:
   on autopilot), no QR goes out, and the log and the buyer's events say the
   screenshot couldn't be read, so check their chat.
 
-Set `payee_name` (BUYERS tab: Your banking name) to the name UPI apps
+Set `payee_name` (settings page, payment checks on Check name too) to the name UPI apps
 print under "Paid to" or "Banking name". A screenshot passes when it shows
 that name, or your `upi` itself, so payments to your other UPI IDs count.
 Left empty, only the amount is checked. Reading usually takes a few
@@ -865,8 +881,8 @@ missing, the bot requests the full message from the primary device, up to six
 times within 40 seconds. If the amount is still unreadable after that, the
 bot assumes the agreed amount and sends the QR if the sale is still open, and
 logs the assumption with the triggering message ID. This is `[sell]
-accept_unreadable_payments`, on by default (BLANK WHATSAPP PAY COUNTS AS PAID
-on the settings page's Buyers tab), and it applies to sell tasks too, except
+accept_unreadable_payments`, on by default (Trust everything on the settings
+page's payment checks slider), and it applies to sell tasks too, except
 on autopilot. Anyone who can make WhatsApp deliver a payment message without a
 readable amount gets the QR without paying, so check payments yourself
 afterwards.
@@ -973,7 +989,7 @@ wrappers, duplicate note keys and Unicode. No Java objects are deserialized.
 
 Sell tasks are steps 1 to 6 of the selling plan in `instructions/selling-instructions.md`: you tell your agent "sell my lunch for between 30 and 60" and it calls `start_sell_task`. The task runs inside `run`, on its WhatsApp connection, so the board and the rest of MCP keep working during a sale. It uses the same code as `deliver-qr -group -portal-qr`: the registration check, the group posts, the buyer queue, payment matching, the QR delivery and the ✅ on the posts.
 
-Turn them on with the switch on the settings page's OFFER tab, or in `config.toml` and restart `run`:
+Turn them on with "Agents sell over MCP" under Advanced on the settings page, or in `config.toml` and restart `run`:
 
 ```toml
 [mcp]
@@ -1093,9 +1109,9 @@ The payment prompt names WhatsApp Pay and rules out GPay and UPI because a payme
 
 #### Bot wording
 
-Each user can rewrite any of these lines on the MESSAGES tab of `settings.html`. The tab lists every message the bot sends, grouped by when it goes out. For each one you can edit the variants, add or delete them, and split a variant into up to four messages sent back to back. A preview shows it filled in with sample values. "Reset to default" goes back to the built-in lines. "Use my wording" switches between your lines and the built-in ones without losing your edits.
+Each user can rewrite any of these lines under Advanced on `settings.html`. It lists every message the bot sends, grouped by when it goes out. For each one you can edit the variants, add or delete them, and split a variant into up to four messages sent back to back. A preview shows it filled in with sample values. "Reset to default" goes back to the built-in lines. "Use my wording" switches between your lines and the built-in ones without losing your edits.
 
-Templates fill in variables in braces. The **?** button on the tab lists them with examples:
+Templates fill in variables in braces. Tap a variable chip above the editor to put it where the caret is; each chip shows a sample value. The `[ ]` chip wraps the picked text as optional. The variables:
 
 | Variable | Example | What it is |
 | --- | --- | --- |

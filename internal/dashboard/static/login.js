@@ -10,7 +10,7 @@ fetch('api/setup', { cache: 'no-store' }).then((r) => r.json()).then((d) => { $(
 // Only go back to one of our own pages, never to another site.
 function nextPage() {
   const n = new URLSearchParams(location.search).get('next') || '';
-  return /^[a-z]+\.html$/.test(n) ? n : './';
+  return /^[a-z][a-z-]*\.html$/.test(n) ? n : './';
 }
 
 $('form').addEventListener('submit', async (e) => {

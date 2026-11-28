@@ -23,14 +23,15 @@ const cookieName = "messwa_session"
 // data. Signed-in accounts an admin hasn't approved yet only get
 // welcomePage.
 var pageRoles = map[string]accounts.Role{
-	"/":              accounts.Member,
-	"/index.html":    accounts.Member,
-	"/sales.html":    accounts.Member,
-	"/buy.html":      accounts.Member,
-	"/account.html":  accounts.Member,
-	"/settings.html": accounts.Member,
-	"/insights.html": accounts.Admin,
-	"/usage.html":    accounts.Admin,
+	"/":                    accounts.Member,
+	"/index.html":          accounts.Member,
+	"/sales.html":          accounts.Member,
+	"/buy.html":            accounts.Member,
+	"/account.html":        accounts.Member,
+	"/settings.html":       accounts.Member,
+	"/admin-settings.html": accounts.Admin,
+	"/insights.html":       accounts.Admin,
+	"/usage.html":          accounts.Admin,
 }
 
 // welcomePage is where a new account sets itself up and asks for approval.
