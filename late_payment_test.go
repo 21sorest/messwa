@@ -430,6 +430,9 @@ func TestPoolTimedOutLatePayerNotPassedOn(t *testing.T) {
 		if a := buyerState(t, f, first, buyerA); a.Refund != "60.00" {
 			t.Fatalf("A in first = %+v, want a ₹60 refund due", a)
 		}
+		if got := lastText(f, buyerA); got != "sold sorry" {
+			t.Fatalf("A got %q, want to hear it sold", texts(sentTo(f.conn.messages(), buyerA)))
+		}
 		buyers, _ := f.st.SellTaskBuyers(ctx, second)
 		for _, b := range buyers {
 			if b.Peer == buyerA.String() {

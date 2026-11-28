@@ -275,7 +275,7 @@ func (s *Store) SkipSellTaskBuyer(ctx context.Context, id int64, peer, note stri
 // status tells you to send it back, and parks the buyer.
 func (s *Store) RefundSellTaskBuyer(ctx context.Context, id int64, peer, amount, note string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET refund=?,note=?,
- state=CASE WHEN state IN ('queued','negotiating','agreed') THEN 'parked' ELSE state END
+ state=CASE WHEN state IN ('queued','negotiating','agreed','timed_out') THEN 'parked' ELSE state END
  WHERE task_id=? AND peer=?`, amount, note, id, peer)
 	return err
 }
