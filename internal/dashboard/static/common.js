@@ -633,7 +633,8 @@ function priceRange(o) {
 // to the sign-in page, which brings it back here afterwards.
 function toLogin() {
   const next = location.pathname.split('/').pop();
-  location.href = 'login.html' + (next && next !== 'index.html' && next !== 'login.html' ? `?next=${encodeURIComponent(next)}` : '');
+  // The hash goes along; login.js keeps only a safe #attn-<id>.
+  location.href = 'login.html' + (next && next !== 'index.html' && next !== 'login.html' ? `?next=${encodeURIComponent(next)}` : '') + location.hash;
 }
 
 let mePromise = null;
@@ -665,6 +666,102 @@ async function send(method, path, body) {
   const data = text ? JSON.parse(text) : {};
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
+}
+
+// saveSettings runs settings writes one at a time. PUT api/settings
+// replaces every value, so the settings page and its Notifications card
+// each build their write inside fn, after any earlier write has landed.
+let settingsQueue = Promise.resolve();
+function saveSettings(fn) {
+  const run = settingsQueue.then(fn, fn);
+  settingsQueue = run.catch(() => {});
+  return run;
+}
+
+// isOwnRegistration says whether reg is this dashboard's service worker:
+// its scope is the dashboard's own (base is the page's base URL) and its
+// worker runs our sw.js. getRegistration alone can return another app's
+// worker on the same site, one scoped to / when the dashboard lives under
+// a path, and that app's push subscription must never be touched here.
+// ISOWN-START
+function isOwnRegistration(reg, base) {
+  if (!reg) return false;
+  const w = reg.active || reg.waiting;
+  return reg.scope === new URL('./', base).href && !!w && w.scriptURL === new URL('sw.js', base).href;
+}
+// ISOWN-END
+
+// ownRegistration is this dashboard's registration, or null.
+async function ownRegistration() {
+  if (!('serviceWorker' in navigator)) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return isOwnRegistration(reg, document.baseURI) ? reg : null;
+}
+
+// checkPush makes sure this browser only gets push alerts for the account
+// signed in here. If the browser has a subscription, the server is asked
+// whether it belongs to this user; if it belonged to someone else the
+// server drops it. When the answer is no (or there's no active session),
+// the browser unsubscribes too, so nothing for another account can reach
+// it. It resolves to {sub, mine}: sub is the subscription left (or null),
+// mine is false when it was dropped and null when the check couldn't run.
+// Pages share one check per load; force runs it again.
+let pushCheck = null;
+function checkPush(force) {
+  if (!pushCheck || force) pushCheck = (async () => {
+    if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return { sub: null, mine: null };
+    const reg = await ownRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return { sub: null, mine: null };
+    let mine = null;
+    let devices = 0;
+    try {
+      const m = await fetch('api/me', { cache: 'no-store' });
+      if (m.status === 401 || m.status === 403) mine = false;
+      else if (m.ok) {
+        const r = await fetch('api/push/check', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': (await m.json()).csrf },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          mine = !!d.subscribed;
+          devices = d.devices || 0;
+        } else if (r.status === 401 || r.status === 403) mine = false;
+      }
+    } catch { /* offline: leave it, the next load checks again */ }
+    if (mine !== false) return { sub, mine, devices };
+    await sub.unsubscribe().catch(() => {});
+    if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(() => {});
+    return { sub: null, mine: false, devices };
+  })().catch(() => ({ sub: null, mine: null }));
+  return pushCheck;
+}
+// Every signed-in page checks once as it loads. The sign-in page checks
+// right after signing in instead (login.js).
+if (typeof document !== 'undefined' && !/\/(login|signup)\.html$/.test(location.pathname)) {
+  document.addEventListener('DOMContentLoaded', () => { checkPush(); });
+}
+
+// signOut ends the session. It first stops push alerts on this browser so
+// the next person to sign in here doesn't get them. That part gives up
+// after a few seconds; signing out never waits on it.
+async function signOut() {
+  const dropPush = (async () => {
+    if (!('serviceWorker' in navigator)) return;
+    const reg = await ownRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return;
+    // Unsubscribe here first: that alone stops the alerts. Telling the
+    // server is tidy-up and may be cut short.
+    const endpoint = sub.endpoint;
+    await sub.unsubscribe().catch(() => {});
+    await send('DELETE', 'api/push', { endpoint }).catch(() => {});
+  })().catch(() => {});
+  await Promise.race([dropPush, new Promise((r) => setTimeout(r, 3000))]);
+  try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
 }
 
 // The shared credit keeps every dashboard page in the same pixel style.

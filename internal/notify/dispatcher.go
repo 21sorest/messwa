@@ -3,7 +3,9 @@ package notify
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -13,6 +15,12 @@ import (
 	"messwa/internal/config"
 	"messwa/internal/store"
 )
+
+// whatsappDefaultItemID is the constant attention ID produced by mcpserver for
+// a disconnected WhatsApp session. Seeding whatsappIDs with it ensures a
+// persisted AlertSent row from before a restart is also cleared once WhatsApp
+// is back online.
+var whatsappDefaultItemID = fmt.Sprintf("%x", sha256.Sum256([]byte("whatsapp|")))
 
 const (
 	// DefaultBatchWindow groups items that appear close together into one message.
@@ -83,6 +91,7 @@ type Dispatcher struct {
 	offlineTriedSeq map[string]map[string]uint64
 	sentMem         map[string]map[string]bool
 	unsavedSent     map[string][]unsavedSentBatch
+	whatsappIDs     map[string]bool
 	recapFn         WeeklyRecapFunc
 
 	// stepMu serializes Step and SendWeeklyRecap so concurrent wakes cannot
@@ -127,6 +136,7 @@ func NewDispatcher(c DispatcherConfig) *Dispatcher {
 		offlineTriedSeq: map[string]map[string]uint64{},
 		sentMem:         map[string]map[string]bool{},
 		unsavedSent:     map[string][]unsavedSentBatch{},
+		whatsappIDs:     map[string]bool{whatsappDefaultItemID: true},
 	}
 }
 
@@ -331,6 +341,7 @@ func (d *Dispatcher) Step(ctx context.Context) error {
 			current[it.ID] = it
 		}
 	}
+	d.syncWhatsAppItems(ctx, current)
 
 	localNow := now
 	if loc := cfg.Location(); loc != nil {
@@ -518,22 +529,72 @@ func (d *Dispatcher) stepChannel(
 		d.clearPending(name, ids)
 		d.log.Info("alert channel unavailable; recorded offline", "user", d.userID, "channel", name, "items", len(ids), "reason", err.Error())
 	default:
-		attempts := 0
-		for _, id := range ids {
-			if rec, ok := delivered[id]; ok && rec.Attempts > attempts {
-				attempts = rec.Attempts
-			}
-		}
-		backoffIdx := attempts
-		if backoffIdx >= len(failedBackoff) {
-			backoffIdx = len(failedBackoff) - 1
-		}
-		retryAfter := now.Add(failedBackoff[backoffIdx])
-		if recErr := d.store.RecordAlertOutcome(ctx, d.userID, name, ids, store.AlertFailed, err.Error(), retryAfter, now); recErr != nil {
-			d.log.Error("record failed alert outcome", "user", d.userID, "channel", name, "err", recErr)
-		}
+		d.recordFailed(ctx, name, ids, delivered, err, now)
 		d.clearPending(name, ids)
-		d.log.Warn("alert send failed", "user", d.userID, "channel", name, "items", len(ids), "attempt", attempts+1, "err", err)
+	}
+}
+
+func (d *Dispatcher) recordFailed(ctx context.Context, channel string, ids []string, delivered map[string]store.AlertDelivery, err error, now time.Time) {
+	attempts := 0
+	for _, id := range ids {
+		if rec, ok := delivered[id]; ok && rec.Attempts > attempts {
+			attempts = rec.Attempts
+		}
+	}
+	backoffIdx := attempts
+	if backoffIdx >= len(failedBackoff) {
+		backoffIdx = len(failedBackoff) - 1
+	}
+	retryAfter := now.Add(failedBackoff[backoffIdx])
+	if recErr := d.store.RecordAlertOutcome(ctx, d.userID, channel, ids, store.AlertFailed, err.Error(), retryAfter, now); recErr != nil {
+		d.log.Error("record failed alert outcome", "user", d.userID, "channel", channel, "err", recErr)
+	}
+	d.log.Warn("alert send failed", "user", d.userID, "channel", channel, "items", len(ids), "attempt", attempts+1, "err", err)
+}
+
+// syncWhatsAppItems tracks active "whatsapp" attention items and, once one
+// disappears (WhatsApp reconnected), clears its delivery rows across all
+// channels and in-memory state so a future outage alerts again.
+func (d *Dispatcher) syncWhatsAppItems(ctx context.Context, current map[string]Item) {
+	d.mu.Lock()
+	for id, it := range current {
+		if it.Kind == "whatsapp" {
+			d.whatsappIDs[id] = true
+		}
+	}
+	var gone []string
+	for id := range d.whatsappIDs {
+		if _, active := current[id]; !active {
+			gone = append(gone, id)
+		}
+	}
+	d.mu.Unlock()
+
+	for _, id := range gone {
+		if err := d.store.ClearAlertDeliveriesForItem(ctx, d.userID, id); err != nil {
+			if ctx.Err() == nil {
+				d.log.Warn("clear resolved whatsapp alert deliveries", "user", d.userID, "item", id, "err", err)
+			}
+			continue
+		}
+		d.mu.Lock()
+		delete(d.whatsappIDs, id)
+		for _, m := range d.sentMem {
+			delete(m, id)
+		}
+		for _, m := range d.offlineTriedSeq {
+			delete(m, id)
+		}
+		for _, buf := range d.pending {
+			delete(buf, id)
+		}
+		for ch, batches := range d.unsavedSent {
+			for i := range batches {
+				batches[i].ids = slices.DeleteFunc(batches[i].ids, func(s string) bool { return s == id })
+			}
+			d.unsavedSent[ch] = batches
+		}
+		d.mu.Unlock()
 	}
 }
 

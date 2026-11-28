@@ -97,3 +97,38 @@ func TestAssets(t *testing.T) {
 		t.Fatalf("missing file: %d", res.Code)
 	}
 }
+
+func TestWebPushStaticAssets(t *testing.T) {
+	files := fstest.MapFS{
+		"manifest.webmanifest": {Data: []byte(`{"name":"Messwa"}`)},
+		"sw.js":                {Data: []byte(`self.addEventListener("push", () => {});`)},
+	}
+	// Serve through pages(...) with no session to confirm neither is auth-gated.
+	h := pages(assets(files))
+
+	req := httptest.NewRequest("GET", "/manifest.webmanifest", nil)
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("manifest status = %d, want 200", res.Code)
+	}
+	if ct := res.Header().Get("Content-Type"); ct != "application/manifest+json" {
+		t.Fatalf("manifest Content-Type = %q, want application/manifest+json", ct)
+	}
+
+	req = httptest.NewRequest("GET", "/sw.js", nil)
+	res = httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("sw.js status = %d, want 200", res.Code)
+	}
+	if cc := res.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("sw.js Cache-Control = %q, want no-cache", cc)
+	}
+	if swa := res.Header().Get("Service-Worker-Allowed"); swa != "" {
+		t.Fatalf("unexpected Service-Worker-Allowed header: %q", swa)
+	}
+	if _, gated := pageRoles["/sw.js"]; gated {
+		t.Fatalf("/sw.js must not be gated in pageRoles")
+	}
+}

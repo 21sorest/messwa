@@ -121,9 +121,8 @@ function shellBadge(tab, on) {
   out.type = 'button';
   out.setAttribute('role', 'menuitem');
   out.append(shellSvg('<path d="M14 5h4.5v14H14"/><path d="M10 8.5 6.5 12l3.5 3.5M6.5 12H15"/>'), el('span', '', 'Sign out'));
-  out.addEventListener('click', async () => {
-    try { await send('POST', 'api/logout'); } catch {} finally { location.href = 'login.html'; }
-  });
+  // signOut (common.js) also stops push alerts on this browser.
+  out.addEventListener('click', signOut);
 
   const sep = el('div', 'shell-sep');
   sep.setAttribute('role', 'separator');

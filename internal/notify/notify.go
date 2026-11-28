@@ -78,6 +78,7 @@ type DeliveryStore interface {
 	AlertDeliveriesByStatus(ctx context.Context, userID int64, status store.AlertStatus) ([]store.AlertDelivery, error)
 	RecordAlertSentBatch(ctx context.Context, userID int64, channel string, itemIDs []string, at time.Time) error
 	RecordAlertOutcome(ctx context.Context, userID int64, channel string, itemIDs []string, status store.AlertStatus, detail string, retryAfter, at time.Time) error
+	ClearAlertDeliveriesForItem(ctx context.Context, userID int64, itemID string) error
 	CountAlertSendsSince(ctx context.Context, userID int64, channel string, since time.Time) (int, error)
 	OldestAlertSendSince(ctx context.Context, userID int64, channel string, since time.Time) (time.Time, error)
 }

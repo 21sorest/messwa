@@ -9,8 +9,10 @@ import (
 const maxDetailRunes = 160
 
 type formattedEntry struct {
-	text string
-	id   string
+	text      string
+	id        string
+	item      Item
+	postCount int
 }
 
 // FormatBatch renders a batch of attention items into a short, plain-word alert
@@ -61,20 +63,24 @@ func collapseEntries(items []Item) []formattedEntry {
 			if idx, ok := postIndex[k]; ok {
 				postCounts[k]++
 				out[idx].text = formatPostLine(postFirst[k], postCounts[k])
+				out[idx].postCount = postCounts[k]
 				continue
 			}
 			postIndex[k] = len(out)
 			postCounts[k] = 1
 			postFirst[k] = it
 			out = append(out, formattedEntry{
-				text: formatPostLine(it, 1),
-				id:   it.ID,
+				text:      formatPostLine(it, 1),
+				id:        it.ID,
+				item:      it,
+				postCount: 1,
 			})
 			continue
 		}
 		out = append(out, formattedEntry{
 			text: formatItemLine(it),
 			id:   it.ID,
+			item: it,
 		})
 	}
 	return out

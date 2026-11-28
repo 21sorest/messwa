@@ -4,11 +4,10 @@
 // /api/attention. On the home page home.js draws them as cards instead
 // (homeAttention); elsewhere the banner sits under the page head. It stays
 // hidden while there are none, and says how many there are with an
-// "attention" event on document.
-// Browser alerts only fire while a dashboard tab is open.
-
-function attentionUnseen(items, seen) { return items.filter((x) => !seen.has(x.id)); }
-if (typeof module !== 'undefined') module.exports = { attentionUnseen };
+// "attention" event on document, and badge.js shows the count on the tab
+// and app icon. Alerts reach you as Web Push (sw.js), which opens Home at
+// #attn-<id>; the bell links to the Notifications card on the settings page
+// while this device doesn't get them.
 
 // Each kind's tag and colour. Red needs money or a fix now; egg needs a look.
 const ATTN_KIND = {
@@ -26,10 +25,6 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   let user;
   try { user = await me(); } catch { return; }
   if (!user) return;
-  const key = 'messwa-attention-' + user.id + '-' + user.name + '-seen';
-  let memorySeen = [];
-  const readSeen = () => { try { return JSON.parse(localStorage.getItem(key)) || memorySeen; } catch { return memorySeen; } };
-  const writeSeen = (ids) => { memorySeen = ids; try { localStorage.setItem(key, JSON.stringify(ids)); } catch {} };
 
   const box = el('section', 'attn');
   box.hidden = true;
@@ -41,8 +36,10 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   const line = el('span', 'attn-line');
   line.setAttribute('role', 'status');
   text.append(line);
-  const bell = el('button', 'attn-bell');
-  bell.type = 'button';
+  const bell = el('a', 'attn-bell');
+  bell.href = 'settings.html#notify';
+  bell.title = 'Get alerts on this device, even with the dashboard closed';
+  bell.hidden = true;
   head.append(mark, text, bell);
   const list = el('div', 'attn-list');
   const more = el('button', 'attn-more');
@@ -67,23 +64,13 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   let open = false; // the folded rows are showing
   more.onclick = () => { open = !open; draw(); };
 
-  const canAlert = typeof Notification !== 'undefined';
-  function drawBell() {
-    const p = canAlert ? Notification.permission : 'denied';
-    // Home offers the bell only until you decide.
-    bell.hidden = p === 'denied' || (!!home && p === 'granted');
-    bell.disabled = p === 'granted';
-    bell.classList.toggle('on', p === 'granted');
-    bell.textContent = p === 'granted' ? 'ALERTS ON' : home ? 'Alert me in this browser' : 'ALERT ME';
-    bell.title = p === 'granted'
-      ? 'This browser alerts you about new problems while a Messwa tab is open'
-      : 'Get a browser alert about new problems while a Messwa tab is open';
+  // The bell shows only where push works and this device isn't getting it.
+  bell.textContent = home ? 'Alert me on this device' : 'ALERT ME';
+  if ('serviceWorker' in navigator && typeof PushManager !== 'undefined') {
+    // checkPush (common.js) first drops a subscription that isn't this
+    // account's, so the bell reflects this user.
+    checkPush().then((c) => { bell.hidden = !!c.sub; });
   }
-  bell.onclick = async () => {
-    try { await Notification.requestPermission(); } catch { note.textContent = 'This browser can\'t show alerts.'; }
-    drawBell();
-  };
-  drawBell();
 
   const target = (item) => item.account ? 'account.html'
     : item.task ? './#attention-sale=' + item.task + (item.buyer ? '&buyer=' + encodeURIComponent(item.buyer) : '')
@@ -167,6 +154,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   let items = [];
   function draw() {
     document.dispatchEvent(new CustomEvent('attention', { detail: items.length }));
+    if (typeof markAttention === 'function') markAttention(items.length);
     // Home draws each item as its own card (home.js).
     if (typeof homeAttention === 'function') {
       box.hidden = true;
@@ -184,23 +172,6 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     more.textContent = open ? 'Show fewer' : `${hidden} more`;
   }
 
-  function alertNew() {
-    const current = new Set(items.map((x) => x.id));
-    const seen = new Set(readSeen().filter((id) => current.has(id)));
-    if (canAlert && Notification.permission === 'granted') {
-      for (const item of attentionUnseen(items, seen)) {
-        try {
-          const n = new Notification(item.title, { body: [when(item), item.detail].filter(Boolean).join(' · '), tag: item.id });
-          // Home has a card for every item, at #attn-<id>.
-          n.onclick = () => { window.focus(); location.href = './#attn-' + item.id; n.close(); };
-        } catch {}
-      }
-    }
-    // Everything on screen counts as seen, so granting alerts later doesn't
-    // fire one for each problem you are already looking at.
-    writeSeen([...current]);
-  }
-
   let busy = false;
   async function refresh() {
     if (busy) return;
@@ -214,7 +185,6 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
       for (const [id, at] of resolvedAt) if (at < asked) resolvedAt.delete(id);
       note.textContent = '';
       keepScroll(draw);
-      alertNew();
       const m = /^#attention-sale=(\d+)(?:&buyer=([^&]*))?$/.exec(location.hash);
       if (m && typeof openSaleBuyer === 'function' && typeof D !== 'undefined' && D) {
         history.replaceState(null, '', location.pathname + location.search);

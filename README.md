@@ -262,7 +262,7 @@ Unchecking a saved meal stores a durable, account-specific keep exception. It ca
 
 Rule edits normally affect only newly generated schedules. **Also update its waiting meals** (shown when the rule has some) updates its existing waiting meals while preserving individual overrides. A per-meal edit marks an override. Turning **Active** off stops new generation; previously saved schedules continue unless the change is applied. **Delete** asks before removing the rule and offers a separate option to remove all of that rule's waiting schedules, including overrides. Removed waiting meals are kept out of every rule until restored. Active sales always continue through their existing sale manager.
 
-Registration-read and generation failures appear beside the rule and in the attention inbox, with a link back to that rule. The existing alert resolution/deduplication behavior applies. Browser notifications still require an open dashboard tab; recurring generation itself runs in the service with the browser closed.
+Registration-read and generation failures appear beside the rule and in the attention inbox, with a link back to that rule. The existing alert resolution/deduplication behavior applies. Recurring generation runs in the service with the browser closed, and its failures can reach you as push alerts when Rules is on in the Notifications card (see [Push alerts](#push-alerts)).
 
 
 
@@ -1139,7 +1139,15 @@ When something needs you, Auction House and My Sales show a "needs you" banner u
 
 Done hides an issue for you until it changes. It doesn't send a refund or retry a delivery. Resolutions are saved per user in the account database. Disconnects and failed posts have no Done button; they clear once WhatsApp reconnects or the post goes through.
 
-Alert me turns on browser alerts after the browser asks for permission. Each issue alerts once per browser, and nothing fires for issues already listed when you turned alerts on. Alerts only work while a dashboard tab is open, and the list refreshes every 15 seconds. They aren't push notifications while the app is closed.
+The list refreshes every 15 seconds. The tab title shows how many issues are open, the favicon gets a red dot, and an installed app shows the count on its icon. Alert me links to the Notifications card on the settings page. It shows until this browser gets push alerts.
+
+#### Push alerts
+
+The Notifications card on the settings page controls alert channels for your account. You can turn Web Push on or off for the browser you are using, send a test push, toggle WhatsApp messages to yourself, pick which attention kinds alert, and set quiet hours. Web Push reaches the device even when no dashboard tab is open, including when WhatsApp disconnects.
+
+The `[push]` keys in `config.toml` are optional. Leave `vapid_public` and `vapid_private` empty and messwa generates a VAPID key pair once and stores it in the database. Set `[push] subject` to a real `mailto:` address or `https://` URL, since push services such as Apple's reject placeholder or localhost subjects.
+
+Serve the dashboard over HTTPS (or `localhost`) for Web Push and app install to work. On iOS, add the dashboard to the Home Screen from Safari first, then open it from the Home Screen to turn push on.
 
 ### Sale conversation review
 

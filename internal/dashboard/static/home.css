@@ -252,7 +252,7 @@ button.rail-node:focus-visible .rail-dot { outline: 2px solid var(--calm-accent)
 .home > .attn-note { margin: 0; font-size: var(--t-sm); color: var(--calm-bad); text-align: center; }
 .home > .attn-note:empty { display: none; }
 .home > .attn-bell {
-  align-self: center; min-height: 44px; padding: 0 var(--sp-4);
+  align-self: center; display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--sp-4); text-decoration: none;
   background: none; border: 1px solid var(--calm-line); border-radius: 999px;
   font: var(--w-med) var(--t-sm) / 1 var(--sans); color: var(--calm-dim); letter-spacing: 0; cursor: pointer;
 }

@@ -23,10 +23,9 @@
 
 .attn-bell {
   padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--slot);
-  color: var(--muted); font: 700 9px Pixel; letter-spacing: .3px; cursor: pointer; white-space: nowrap;
+  color: var(--muted); font: 700 9px Pixel; letter-spacing: .3px; cursor: pointer; white-space: nowrap; text-decoration: none;
 }
-.attn-bell:hover:not(:disabled) { background: var(--slot-hi); color: var(--text); }
-.attn-bell.on { cursor: default; color: var(--veg); background: none; border-color: color-mix(in srgb, var(--veg) 45%, transparent); }
+.attn-bell:hover { background: var(--slot-hi); color: var(--text); }
 
 .attn-list { display: flex; flex-direction: column; gap: 4px; }
 .attn-row {

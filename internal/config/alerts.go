@@ -20,16 +20,16 @@ var ValidAlertKinds = []string{
 	"whatsapp",
 }
 
-// DefaultAlertKinds are the kinds alerted on by default: the urgent/actionable
-// ones. "whatsapp" (link offline) is excluded from the default because it
-// cannot be sent over a dead WhatsApp link; future channels like Web Push can
-// include it.
+// DefaultAlertKinds are the kinds alerted on by default: the urgent ones.
+// "whatsapp" (link offline) only goes out by Web Push, since the WhatsApp
+// channel can't send over a dead link.
 var DefaultAlertKinds = []string{
 	"refund",
 	"blocked",
 	"schedule",
 	"delivery",
 	"post",
+	"whatsapp",
 }
 
 // MinAlertsPerHour and MaxAlertsPerHour bound alerts.max_per_hour.

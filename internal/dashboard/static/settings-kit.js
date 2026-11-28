@@ -65,15 +65,21 @@ async function startSettings(url) {
   $('saveBtn').addEventListener('click', async () => {
     const bad = beforeSave();
     if (bad) { showErr(new Error(bad)); return; }
-    const values = {};
-    for (const k of Object.keys(D.values)) if (!same(draft[k], D.defaults[k])) values[k] = draft[k];
     // Edits made while the save is on its way are kept on top of what
     // comes back.
-    const sent = clone(draft);
+    let sent;
     saving = true;
     paintSave();
     try {
-      D = await send('PUT', url, { values });
+      // PUT replaces every value, so this waits for a Notifications card
+      // save in flight and builds from the draft it updated. Only values
+      // that differ from config.toml are saved.
+      D = await saveSettings(() => {
+        const values = {};
+        for (const k of Object.keys(D.values)) if (!same(draft[k], D.defaults[k])) values[k] = draft[k];
+        sent = clone(draft);
+        return send('PUT', url, { values });
+      });
       const later = Object.keys(draft).filter((k) => !same(draft[k], sent[k]));
       const keep = Object.fromEntries(later.map((k) => [k, draft[k]]));
       draft = Object.assign(clone(D.values), keep);
@@ -87,6 +93,16 @@ async function startSettings(url) {
     repaint();
   });
   addEventListener('beforeunload', (e) => { if (changedKeys().length || pending()) e.preventDefault(); });
+  // The Notifications card saves its own keys. Take them in without losing
+  // edits made elsewhere on the page. One that lands before the first load
+  // is applied after it, since that load may have read the old values.
+  let early = null;
+  document.addEventListener('notify-saved', (e) => {
+    if (!D) { early = { state: e.detail.state, keys: [...(early ? early.keys : []), ...e.detail.keys] }; return; }
+    D = e.detail.state;
+    for (const k of e.detail.keys) draft[k] = clone(D.values[k]);
+    repaint();
+  });
   try {
     const r = await fetch(url, { cache: 'no-store' });
     if (r.status === 401) { toLogin(); return false; }
@@ -95,6 +111,10 @@ async function startSettings(url) {
   } catch (e) {
     showErr(e);
     return false;
+  }
+  if (early) {
+    for (const k of early.keys) D.values[k] = clone(early.state.values[k]);
+    early = null;
   }
   draft = clone(D.values);
   return true;

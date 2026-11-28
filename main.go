@@ -32,8 +32,10 @@ import (
 	"messwa/internal/ingest"
 	"messwa/internal/logfile"
 	"messwa/internal/mcpserver"
+	"messwa/internal/notify"
 	"messwa/internal/store"
 	"messwa/internal/wa"
+	"messwa/internal/webpush"
 )
 
 const usage = `usage: messwa [-config config.toml] <command>
@@ -420,6 +422,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	hub := dashboard.NewHub()
 	manager := &deviceAccounts{ctx: ctx, cfg: cfg, log: log, st: st, acc: acc, hub: hub, users: map[int64]*deviceAccount{}}
 	defer manager.close()
+	registerWebPushChannel(ctx, cfg, st, log, manager)
 	acc.OnDecision(manager.decided)
 	users, err := acc.List(ctx)
 	if err != nil {
@@ -491,6 +494,30 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// registerWebPushChannel builds one shared Web Push sender from the root store
+// and registers a per-account channel factory on manager. Bad push config is
+// logged so startup continues without Web Push.
+func registerWebPushChannel(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger, manager *deviceAccounts) {
+	sender, err := webpush.New(ctx, cfg.Push, st)
+	if err != nil {
+		log.Warn("web push disabled; bad push config", "err", err)
+		return
+	}
+	sender.SetLogger(log)
+	if webpush.VAPIDDiffersFromStore(ctx, cfg.Push, st) {
+		log.Warn("configured [push] VAPID keys differ from the pair stored in the database; using the configured keys. Browsers subscribed with the old key sign up again when they open settings")
+	}
+	manager.extraChannels = append(manager.extraChannels, webPushChannelFactory(manager, sender))
+}
+
+func webPushChannelFactory(manager *deviceAccounts, sender notify.WebPushSender) func(userID int64, cfg *config.Config, st *store.Store) notify.Channel {
+	return func(userID int64, _ *config.Config, _ *store.Store) notify.Channel {
+		return notify.NewWebPushChannel(sender, func(ctx context.Context) int {
+			return manager.attentionCount(ctx, userID)
+		})
+	}
 }
 
 // serve runs an HTTP server on ln until ctx ends.
