@@ -3,12 +3,14 @@
 package webpush
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -109,6 +111,29 @@ func LoadVAPID(ctx context.Context, cfg config.Push, st Store) (store.VAPIDKeys,
 	return st.SaveVAPID(ctx, store.VAPIDKeys{Public: genPub, Private: genPriv}, time.Now())
 }
 
+// VAPIDDiffersFromStore reports whether cfg configures a VAPID key pair that
+// differs from a key pair already stored in st.
+func VAPIDDiffersFromStore(ctx context.Context, cfg config.Push, st Store) bool {
+	if st == nil || strings.TrimSpace(cfg.VAPIDPublic) == "" || strings.TrimSpace(cfg.VAPIDPrivate) == "" {
+		return false
+	}
+	cfgKeys, err := LoadVAPID(ctx, cfg, nil)
+	if err != nil {
+		return false
+	}
+	stored, err := st.VAPID(ctx)
+	if err != nil || (stored.Public == "" && stored.Private == "") {
+		return false
+	}
+	if normPub, err := normalizeBase64URL(stored.Public); err == nil {
+		stored.Public = normPub
+	}
+	if normPriv, err := normalizeBase64URL(stored.Private); err == nil {
+		stored.Private = normPriv
+	}
+	return stored.Public != cfgKeys.Public || stored.Private != cfgKeys.Private
+}
+
 // Sender encrypts and delivers Web Push messages to a user's subscriptions.
 type Sender struct {
 	keys       store.VAPIDKeys
@@ -119,6 +144,15 @@ type Sender struct {
 	timeout    time.Duration
 	maxConc    int
 	now        func() time.Time
+	log        *slog.Logger
+}
+
+func defaultHTTPClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // New loads or generates VAPID keys and returns a ready Sender.
@@ -131,12 +165,24 @@ func New(ctx context.Context, cfg config.Push, st Store) (*Sender, error) {
 		keys:       keys,
 		subscriber: webpushSubscriber(cfg.Subject),
 		st:         st,
-		client:     &http.Client{},
+		client:     defaultHTTPClient(),
 		ttl:        DefaultTTL,
 		timeout:    DefaultTimeout,
 		maxConc:    DefaultMaxConcurrency,
 		now:        time.Now,
 	}, nil
+}
+
+// SetLogger sets the logger used for non-fatal delivery warnings.
+func (s *Sender) SetLogger(l *slog.Logger) {
+	s.log = l
+}
+
+func (s *Sender) logger() *slog.Logger {
+	if s.log != nil {
+		return s.log
+	}
+	return slog.Default()
 }
 
 // PublicKey returns the VAPID public key as unpadded base64url.
@@ -180,14 +226,25 @@ func (s *Sender) CountSubscriptions(ctx context.Context, userID int64) (int, err
 
 // Send encrypts and sends msg to every subscription of userID.
 // Dead subscriptions (404/410) are pruned and do not count as errors.
+// If at least one device receives the push, remaining per-device failures are
+// logged and Send returns nil so callers do not retry and duplicate on devices
+// that already got it.
 func (s *Sender) Send(ctx context.Context, userID int64, msg Message) error {
-	_, err := s.SendToUser(ctx, userID, msg)
+	res, err := s.SendToUser(ctx, userID, msg)
+	if err != nil && res.Sent > 0 {
+		s.logger().Warn("web push partial delivery failure",
+			"user", userID, "sent", res.Sent, "failed", res.Failed, "pruned", res.Pruned, "err", err)
+		return nil
+	}
 	return err
 }
 
 // SendToUser encrypts and sends msg to every subscription of userID, returning
 // delivery counts along with any non-pruned send errors.
 func (s *Sender) SendToUser(ctx context.Context, userID int64, msg Message) (Result, error) {
+	if s.st == nil {
+		return Result{}, errors.New("webpush: store unavailable")
+	}
 	subs, err := s.st.PushSubscriptions(ctx, userID)
 	if err != nil {
 		return Result{}, err
@@ -263,7 +320,9 @@ func (s *Sender) sendOne(ctx context.Context, sub store.PushSubscription, payloa
 	reqCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	resp, err := wp.SendNotificationWithContext(reqCtx, payload, &wp.Subscription{
+	// Clone payload per send: webpush-go v1.4.0 wraps message with
+	// bytes.NewBuffer(message) and writes padding into its spare capacity.
+	resp, err := wp.SendNotificationWithContext(reqCtx, bytes.Clone(payload), &wp.Subscription{
 		Endpoint: sub.Endpoint,
 		Keys: wp.Keys{
 			P256dh: sub.P256dh,

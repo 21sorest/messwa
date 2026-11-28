@@ -505,6 +505,10 @@ func registerWebPushChannel(ctx context.Context, cfg *config.Config, st *store.S
 		log.Warn("web push disabled; bad push config", "err", err)
 		return
 	}
+	sender.SetLogger(log)
+	if webpush.VAPIDDiffersFromStore(ctx, cfg.Push, st) {
+		log.Warn("configured [push] VAPID keys differ from stored keys; using configured keys, existing devices must turn push on again")
+	}
 	manager.extraChannels = append(manager.extraChannels, webPushChannelFactory(manager, sender))
 }
 

@@ -2,8 +2,13 @@ package dashboard
 
 import (
 	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 
@@ -13,6 +18,12 @@ import (
 	"messwa/internal/store"
 	"messwa/internal/webpush"
 )
+
+// pushNotifier is an optional interface implemented by a user's DeviceAccount
+// to notify their alert dispatcher when a browser subscribes for Web Push.
+type pushNotifier interface {
+	PushSubscribed()
+}
 
 const (
 	maxPushEndpoint  = 2048
@@ -49,6 +60,9 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 		sender *webpush.Sender
 	)
 	getSender := func(ctx context.Context) (*webpush.Sender, error) {
+		if srv.Store() == nil {
+			return nil, errors.New("push store unavailable")
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if sender != nil {
@@ -66,8 +80,12 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 	}
 
 	mux.Handle("GET /api/push", member(func(w http.ResponseWriter, r *http.Request) {
+		if srv.Store() == nil {
+			jsonError(w, "Push notifications are unavailable", http.StatusInternalServerError)
+			return
+		}
 		s, err := getSender(r.Context())
-		if err != nil {
+		if err != nil || s == nil {
 			jsonError(w, "Push notifications are unavailable", http.StatusInternalServerError)
 			return
 		}
@@ -99,14 +117,9 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		p256dh := strings.TrimSpace(in.Keys.P256dh)
-		auth := strings.TrimSpace(in.Keys.Auth)
-		if p256dh == "" || auth == "" {
-			jsonError(w, "Push subscription keys are required", http.StatusBadRequest)
-			return
-		}
-		if len(p256dh) > maxPushKey || len(auth) > maxPushKey || strings.ContainsAny(p256dh+auth, " \t\r\n") {
-			jsonError(w, "Invalid push subscription keys", http.StatusBadRequest)
+		p256dh, auth, err := validatePushKeys(strings.TrimSpace(in.Keys.P256dh), strings.TrimSpace(in.Keys.Auth))
+		if err != nil {
+			jsonError(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		ua := strings.TrimSpace(r.UserAgent())
@@ -123,6 +136,9 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 		}); err != nil {
 			jsonError(w, "Could not save push subscription", http.StatusInternalServerError)
 			return
+		}
+		if pn, ok := srv.Device.(pushNotifier); ok {
+			pn.PushSubscribed()
 		}
 		n, err := srv.Store().CountPushSubscriptions(r.Context(), uid)
 		if err != nil {
@@ -162,8 +178,12 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 	}))
 
 	mux.Handle("POST /api/push/test", member(func(w http.ResponseWriter, r *http.Request) {
+		if srv.Store() == nil {
+			jsonError(w, "Push notifications are unavailable", http.StatusInternalServerError)
+			return
+		}
 		s, err := getSender(r.Context())
-		if err != nil {
+		if err != nil || s == nil {
 			jsonError(w, "Push notifications are unavailable", http.StatusInternalServerError)
 			return
 		}
@@ -181,7 +201,7 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 			Title: "Test alert",
 			Body:  "Push works on this device.",
 			Tag:   "messwa-test",
-			URL:   "/settings.html#notify",
+			URL:   "settings.html#notify",
 			Badge: badge,
 			ID:    "test",
 		})
@@ -194,11 +214,43 @@ func pushRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Server) {
 			return
 		}
 		if res.Sent == 0 && res.Pruned == 0 && err != nil {
-			jsonError(w, "Push delivery failed: "+err.Error(), http.StatusBadGateway)
+			slog.Warn("test push delivery failed", "user", u.ID, "err", err)
+			jsonError(w, "Couldn't reach the push service", http.StatusBadGateway)
 			return
+		}
+		if err != nil {
+			slog.Warn("test push partial delivery failure", "user", u.ID, "sent", res.Sent, "pruned", res.Pruned, "failed", res.Failed, "err", err)
 		}
 		writeJSON(w, r, pushTestResp{Sent: res.Sent, Pruned: res.Pruned})
 	}))
+}
+
+func validatePushKeys(p256dh, auth string) (string, string, error) {
+	if p256dh == "" || auth == "" {
+		return "", "", errPush("Push subscription keys are required")
+	}
+	if len(p256dh) > maxPushKey || len(auth) > maxPushKey || strings.ContainsAny(p256dh+auth, " \t\r\n") {
+		return "", "", errPush("Invalid push subscription keys")
+	}
+	pubBytes, err := decodePushBase64URL(p256dh)
+	if err != nil || len(pubBytes) != 65 || pubBytes[0] != 0x04 {
+		return "", "", errPush("Invalid push subscription keys")
+	}
+	if _, err := ecdh.P256().NewPublicKey(pubBytes); err != nil {
+		return "", "", errPush("Invalid push subscription keys")
+	}
+	authBytes, err := decodePushBase64URL(auth)
+	if err != nil || len(authBytes) != 16 {
+		return "", "", errPush("Invalid push subscription keys")
+	}
+	return base64.RawURLEncoding.EncodeToString(pubBytes), base64.RawURLEncoding.EncodeToString(authBytes), nil
+}
+
+func decodePushBase64URL(s string) ([]byte, error) {
+	if b, err := base64.RawURLEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.URLEncoding.DecodeString(s)
 }
 
 func validatePushEndpoint(raw string) (string, error) {
@@ -216,6 +268,9 @@ func validatePushEndpoint(raw string) (string, error) {
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil {
 		return "", errPush("Endpoint must be a push service URL")
 	}
+	if !hasSafePushPath(ep, u) {
+		return "", errPush("Endpoint must be a push service URL")
+	}
 	if allowPushHost != nil && allowPushHost(u.Host) {
 		return ep, nil
 	}
@@ -226,6 +281,48 @@ func validatePushEndpoint(raw string) (string, error) {
 		return "", errPush("Endpoint must be a push service URL")
 	}
 	return ep, nil
+}
+
+func hasSafePushPath(ep string, u *url.URL) bool {
+	if u.Path == "" || !strings.HasPrefix(u.Path, "/") {
+		return false
+	}
+	for _, raw := range []string{rawURLPath(ep), u.EscapedPath(), u.RawPath} {
+		lower := strings.ToLower(raw)
+		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+			return false
+		}
+	}
+	if strings.Contains(u.Path, "\\") || strings.Contains(u.Path, "//") {
+		return false
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	cleaned := path.Clean(u.Path)
+	if cleaned == u.Path {
+		return true
+	}
+	// Allow a single trailing slash (e.g. WNS /w/?token=...) when otherwise clean.
+	return strings.HasSuffix(u.Path, "/") && u.Path != "/" && cleaned+"/" == u.Path
+}
+
+func rawURLPath(ep string) string {
+	_, rest, ok := strings.Cut(ep, "://")
+	if !ok {
+		return ""
+	}
+	i := strings.IndexByte(rest, '/')
+	if i < 0 {
+		return ""
+	}
+	p := rest[i:]
+	if j := strings.IndexAny(p, "?#"); j >= 0 {
+		p = p[:j]
+	}
+	return p
 }
 
 func isAllowedPushHost(host string) bool {
@@ -251,9 +348,13 @@ func isAllowedPushHost(host string) bool {
 }
 
 // isGoogleFCM allows Chrome's other FCM hosts, such as
-// https://jmt17.google.com/fcm/send/..., only on the /fcm/ path.
+// https://jmt17.google.com/fcm/send/..., only on a clean /fcm/ path.
 func isGoogleFCM(u *url.URL) bool {
-	return hasSubdomainSuffix(strings.ToLower(u.Hostname()), ".google.com") && strings.HasPrefix(u.EscapedPath(), "/fcm/")
+	if !hasSubdomainSuffix(strings.ToLower(u.Hostname()), ".google.com") {
+		return false
+	}
+	cleaned := path.Clean(u.Path)
+	return cleaned == u.Path && strings.HasPrefix(cleaned, "/fcm/")
 }
 
 func hasSubdomainSuffix(host, suffix string) bool {

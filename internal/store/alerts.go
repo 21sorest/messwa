@@ -213,6 +213,16 @@ func (s *Store) RecordAlertOutcome(ctx context.Context, userID int64, channel st
 	return tx.Commit()
 }
 
+// ClearAlertDeliveriesForItem removes all persisted delivery records for one
+// item across every channel for userID. Used when a recurring state item (such
+// as WhatsApp disconnected) clears so a future outage alerts again.
+func (s *Store) ClearAlertDeliveriesForItem(ctx context.Context, userID int64, itemID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM alert_deliveries WHERE user_id=? AND item_id=?`,
+		userID, itemID)
+	return err
+}
+
 // CountAlertSendsSince returns how many alert messages were sent on channel
 // strictly after since (used for the sliding hourly rate limit).
 func (s *Store) CountAlertSendsSince(ctx context.Context, userID int64, channel string, since time.Time) (int, error) {

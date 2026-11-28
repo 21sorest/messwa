@@ -366,9 +366,7 @@ $('ask').addEventListener('click', async () => {
   } catch (x) { showErr('askErr', x); }
 });
 
-$('logout').addEventListener('click', async () => {
-  try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
-});
+$('logout').addEventListener('click', signOut);
 
 // listen repaints as soon as an admin approves or declines this account.
 // A reconnect repaints too, in case a decision landed while it was down.

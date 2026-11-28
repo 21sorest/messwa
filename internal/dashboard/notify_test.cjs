@@ -60,16 +60,23 @@ test('the favicon gets a red dot', () => {
   assert.match(out, /<path d="M0 0"\/><circle [^>]+fill="#ff4d3d"[^>]*\/><\/svg>$/);
 });
 
-test('a push opens only this site', () => {
-  const o = 'https://messwa.test';
-  const v = pushView({ title: 'Refund', body: 'Lunch', tag: 'refund-1', url: '/#attn-refund-1', badge: 2, id: 'refund-1' }, o);
+test('a push opens only this dashboard', () => {
+  const o = 'https://messwa.test/';
+  const v = pushView({ title: 'Refund', body: 'Lunch', tag: 'refund-1', url: '#attn-refund-1', badge: 2, id: 'refund-1' }, o);
   assert.equal(v.title, 'Refund');
-  assert.equal(v.options.data.url, o + '/#attn-refund-1');
+  assert.equal(v.options.data.url, o + '#attn-refund-1');
+  assert.equal(pushView({ url: 'settings.html#notify' }, o).options.data.url, o + 'settings.html#notify');
+  // Behind a path, links stay under it.
+  const sub = 'https://host.test/messwa/';
+  assert.equal(pushView({ url: '#attn-x' }, sub).options.data.url, sub + '#attn-x');
+  assert.equal(pushView({ url: './' }, sub).options.data.url, sub);
+  assert.equal(pushView({ url: '/other/' }, sub).options.data.url, sub);
+  assert.equal(pushView({ url: '../x' }, sub).options.data.url, sub);
   assert.equal(v.options.tag, 'refund-1');
   assert.equal(v.badge, 2);
-  assert.equal(pushView({ url: 'https://evil.test/x' }, o).options.data.url, o + '/');
-  assert.equal(pushView({ url: 'javascript:alert(1)' }, o).options.data.url, o + '/');
-  assert.equal(pushView({ url: '//evil.test/' }, o).options.data.url, o + '/');
+  assert.equal(pushView({ url: 'https://evil.test/x' }, o).options.data.url, o);
+  assert.equal(pushView({ url: 'javascript:alert(1)' }, o).options.data.url, o);
+  assert.equal(pushView({ url: '//evil.test/' }, o).options.data.url, o);
   const empty = pushView(null, o);
   assert.equal(empty.title, 'messwa');
   assert.equal(empty.badge, null);

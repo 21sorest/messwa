@@ -217,6 +217,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   let devices = 0;    // this user's subscribed devices, from /api/push
   let key = '';       // VAPID public key
   let busy = false;
+  let pushReady = false; // loadPush has run
   let lastQuiet = ['00:00', '07:00']; // brought back when quiet hours turn on
   let preview = SAMPLE;
 
@@ -251,7 +252,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     waTg.disabled = busy;
 
     pushTg.setAttribute('aria-checked', String(push === 'on'));
-    pushTg.disabled = busy || push === 'blocked' || push === 'unsupported' || push === 'install';
+    pushTg.disabled = busy || !pushReady || push === 'blocked' || push === 'unsupported' || push === 'install';
     pushTg.setAttribute('aria-busy', String(busy));
     pushRow.dataset.state = push;
     pushSub.textContent = {
@@ -294,7 +295,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     bar.append(dot);
     const nowMin = now.getHours() * 60 + now.getMinutes();
     const a = minutes(from), b = minutes(to);
-    const hush = q && a !== null && b !== null && (a < b ? nowMin >= a && nowMin < b : nowMin >= a || nowMin < b);
+    const hush = q && a !== null && b !== null && a !== b && (a < b ? nowMin >= a && nowMin < b : nowMin >= a || nowMin < b);
     screen.classList.toggle('hush', hush);
   }
 
@@ -363,33 +364,42 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
 
   // ---------- push ----------
   async function registration() {
-    return navigator.serviceWorker.register('sw.js', { scope: '/' });
+    return navigator.serviceWorker.register('sw.js', { scope: './' });
   }
 
   async function loadPush() {
     let subscribed = false;
     if (supported) {
       try {
-        const k = await (await fetch('api/push', { cache: 'no-store' })).json();
+        const kr = await fetch('api/push', { cache: 'no-store' });
+        if (!kr.ok) throw new Error();
+        const k = await kr.json();
         key = k.key || '';
         devices = k.devices || 0;
         const reg = await navigator.serviceWorker.getRegistration();
         let sub = reg ? await reg.pushManager.getSubscription() : null;
-        // A key change on the server orphans old subscriptions.
+        // A key change on the server orphans old subscriptions. Drop this
+        // one and, if alerts were already allowed, sign up again quietly.
         if (sub && key && !sameKey(sub.options && sub.options.applicationServerKey, key)) {
+          await send('DELETE', 'api/push', { endpoint: sub.endpoint }).catch(() => {});
           await sub.unsubscribe().catch(() => {});
           sub = null;
+          if (Notification.permission === 'granted') {
+            sub = await within(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(key) }), 15000, '');
+          }
         }
-        subscribed = !!sub;
         // Tell the server again: it may have pruned this one, or someone
-        // else may have signed in on this browser since.
+        // else may have signed in on this browser since. The switch only
+        // reads On once the server has it.
         if (sub && Notification.permission === 'granted') {
           const r = await send('POST', 'api/push', sub.toJSON());
           devices = r.devices || devices;
+          subscribed = true;
         }
       } catch { /* the switch stays off */ }
     }
     push = pushState({ supported, ios, standalone, permission: supported ? Notification.permission : 'default', subscribed });
+    pushReady = true;
     draw();
   }
 
@@ -429,7 +439,14 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
       await within(navigator.serviceWorker.ready, 10000, 'The alert helper didn\'t start. Reload and try again.');
       const sub = await within(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(key) }), 15000,
         'This browser\'s push service didn\'t answer. Try again later.');
-      const r = await send('POST', 'api/push', sub.toJSON());
+      let r;
+      try {
+        r = await send('POST', 'api/push', sub.toJSON());
+      } catch (e) {
+        // The server said no, so don't leave a subscription it doesn't know.
+        await sub.unsubscribe().catch(() => {});
+        throw e;
+      }
       devices = r.devices || devices + 1;
       push = 'on';
       buzz();
@@ -443,9 +460,15 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   test.onclick = async () => {
     test.disabled = true;
     try {
-      await send('POST', 'api/push/test');
-      buzz();
-      say('Sent. It should show up in a few seconds.');
+      const r = await send('POST', 'api/push/test');
+      if (r && r.sent > 0) {
+        buzz();
+        say('Sent. It should show up in a few seconds.');
+      } else {
+        // Every device was gone or failed. Show the switch as it really is.
+        say('No device got it. Turn this device off and on again.', true);
+        await loadPush();
+      }
     } catch (e) { say(e.message, true); }
     test.disabled = false;
   };

@@ -159,9 +159,7 @@ $('pwForm').addEventListener('submit', async (e) => {
   } catch (x) { showErr('pwErr', x); }
 });
 
-$('logout').addEventListener('click', async () => {
-  try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
-});
+$('logout').addEventListener('click', signOut);
 
 paintMe().then(() => Promise.all([loadTokens(), loadSignups()])).catch(() => {});
 

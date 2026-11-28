@@ -30,6 +30,7 @@ type deviceAccounts struct {
 	readOnly bool
 	clock    func() time.Time
 	mu       sync.Mutex
+	closed   bool
 	ctx      context.Context
 	cfg      *config.Config
 	log      *slog.Logger
@@ -107,6 +108,9 @@ func accountConfig(ctx context.Context, cfg *config.Config, st *store.Store, id 
 func (m *deviceAccounts) server(ctx context.Context, id int64) (*mcpserver.Server, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil, fmt.Errorf("account service is shutting down")
+	}
 	u, err := m.acc.User(ctx, id)
 	if err != nil {
 		return nil, err
@@ -329,7 +333,7 @@ func attentionToNotifyItems(items []mcpserver.AttentionItem, err error) ([]notif
 // start. Every dashboard request looks the user up, so an approval from the
 // CLI takes effect on that user's next page load. m.mu must be held.
 func (m *deviceAccounts) settle(a *deviceAccount, u *accounts.User) {
-	if m.readOnly {
+	if m.readOnly || m.closed {
 		return
 	}
 	if n := a.notifier.Load(); u.IsActive() && n != nil && !a.notifierStarted {
@@ -548,8 +552,17 @@ func (m *deviceAccounts) attentionCount(ctx context.Context, id int64) int {
 	return len(items)
 }
 
+// PushSubscribed wakes this user's alert dispatcher after a browser registers
+// for Web Push so items previously recorded offline can retry once.
+func (a *deviceAccount) PushSubscribed() {
+	if n := a.notifier.Load(); n != nil {
+		n.ChannelOnline(notify.ChannelWebPush)
+	}
+}
+
 func (m *deviceAccounts) close() {
 	m.mu.Lock()
+	m.closed = true
 	open := make([]*deviceAccount, 0, len(m.users))
 	for _, a := range m.users {
 		open = append(open, a)

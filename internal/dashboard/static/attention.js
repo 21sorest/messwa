@@ -155,6 +155,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   }
 
   let busy = false;
+  let saleTries = 0; // waits for the board before opening a sale from the hash
   async function refresh() {
     if (busy) return;
     busy = true;
@@ -178,7 +179,14 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
         }
       }
       const m = /^#attention-sale=(\d+)(?:&buyer=([^&]*))?$/.exec(location.hash);
+      // A tapped push can land before the board has loaded. Check again
+      // shortly instead of waiting for the next refresh.
+      if (m && typeof openSaleBuyer === 'function' && !(typeof D !== 'undefined' && D) && saleTries < 40) {
+        saleTries++;
+        setTimeout(refresh, 250);
+      }
       if (m && typeof openSaleBuyer === 'function' && typeof D !== 'undefined' && D) {
+        saleTries = 0;
         history.replaceState(null, '', location.pathname + location.search);
         // Its own catch, so a sale with nothing to open doesn't read as a
         // failed refresh.

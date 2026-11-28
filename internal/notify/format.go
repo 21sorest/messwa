@@ -11,6 +11,7 @@ const maxDetailRunes = 160
 type formattedEntry struct {
 	text      string
 	id        string
+	ids       []string
 	item      Item
 	postCount int
 }
@@ -64,6 +65,7 @@ func collapseEntries(items []Item) []formattedEntry {
 				postCounts[k]++
 				out[idx].text = formatPostLine(postFirst[k], postCounts[k])
 				out[idx].postCount = postCounts[k]
+				out[idx].ids = append(out[idx].ids, it.ID)
 				continue
 			}
 			postIndex[k] = len(out)
@@ -72,6 +74,7 @@ func collapseEntries(items []Item) []formattedEntry {
 			out = append(out, formattedEntry{
 				text:      formatPostLine(it, 1),
 				id:        it.ID,
+				ids:       []string{it.ID},
 				item:      it,
 				postCount: 1,
 			})
@@ -80,6 +83,7 @@ func collapseEntries(items []Item) []formattedEntry {
 		out = append(out, formattedEntry{
 			text: formatItemLine(it),
 			id:   it.ID,
+			ids:  []string{it.ID},
 			item: it,
 		})
 	}

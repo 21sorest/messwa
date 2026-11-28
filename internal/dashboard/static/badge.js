@@ -18,22 +18,25 @@ function dotFavicon(svg) {
 
 if (typeof module !== 'undefined') module.exports = { attentionTitle, dotFavicon };
 
-let attnIcon = null; // {link, plain, dot} once the favicon has loaded
+let attnIcon = null; // {link, plain, dot: Promise<string|null>}
+let attnLast = 0;    // the newest count; an older call that finishes late yields to it
 async function markAttention(n) {
   if (typeof document === 'undefined') return;
+  attnLast = n;
   document.title = attentionTitle(document.title, n);
   if ('setAppBadge' in navigator) {
-    try { await (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()); } catch {}
+    (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   }
   if (!attnIcon) {
     const link = document.querySelector('link[rel="icon"]');
     if (!link) return;
-    attnIcon = { link, plain: link.href, dot: null };
-    try {
-      const svg = await (await fetch(link.href)).text();
-      attnIcon.dot = 'data:image/svg+xml,' + encodeURIComponent(dotFavicon(svg));
-    } catch {}
+    const dot = fetch(link.href)
+      .then((r) => (r.ok ? r.text() : null))
+      .then((svg) => (svg && svg.includes('<svg') ? 'data:image/svg+xml,' + encodeURIComponent(dotFavicon(svg)) : null))
+      .catch(() => null);
+    attnIcon = { link, plain: link.href, dot };
   }
-  const want = n > 0 && attnIcon.dot ? attnIcon.dot : attnIcon.plain;
+  const dot = await attnIcon.dot;
+  const want = attnLast > 0 && dot ? dot : attnIcon.plain;
   if (attnIcon.link.href !== want) attnIcon.link.href = want;
 }

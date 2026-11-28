@@ -1,6 +1,7 @@
 package webpush
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -11,6 +12,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -419,10 +421,213 @@ func TestSendConcurrencyAndTimeout(t *testing.T) {
 	}
 	s.SetTimeout(60 * time.Millisecond)
 	start := time.Now()
-	if err := s.Send(ctx, 2, Message{Title: "Slow", Body: "Timeout", Tag: "t", URL: "/", ID: "s"}); err == nil {
+	if err := s.Send(ctx, 2, Message{Title: "Slow", Body: "Timeout", Tag: "t", URL: "./", ID: "s"}); err == nil {
 		t.Fatal("expected timeout error")
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("timeout took too long: %v", elapsed)
+	}
+}
+
+func TestSendConcurrentPayloadNoRaceAndDecrypts(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	var (
+		mu     sync.Mutex
+		bodies = map[string][]byte{}
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies[r.URL.Path] = b
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer ts.Close()
+
+	s, err := New(ctx, config.Push{Subject: config.DefaultPushSubject}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetMaxConcurrency(8)
+
+	keys := map[string]browserKeys{}
+	for i := range 8 {
+		path := "/dev-" + string(rune('a'+i))
+		bk := newBrowserKeys(t)
+		keys[path] = bk
+		if err := st.UpsertPushSubscription(ctx, store.PushSubscription{
+			UserID:   1,
+			Endpoint: ts.URL + path,
+			P256dh:   bk.p256dh,
+			Auth:     bk.auth64,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := Message{Title: "Refund due", Body: "Send ₹30 back.", Tag: "attn-1", URL: "#attn-1", Badge: 2, ID: "1"}
+	res, err := s.SendToUser(ctx, 1, want)
+	if err != nil || res.Sent != 8 {
+		t.Fatalf("concurrent send = %+v, %v", res, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for path, bk := range keys {
+		plain := decryptAES128GCM(t, bk, bodies[path])
+		var got Message
+		if err := json.Unmarshal(plain, &got); err != nil {
+			t.Fatalf("%s decrypt unmarshal %q: %v", path, plain, err)
+		}
+		if got != want {
+			t.Fatalf("%s got %+v, want %+v", path, got, want)
+		}
+	}
+}
+
+func TestSendDoesNotFollowRedirects(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	var secretHits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/secret" {
+			secretHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/secret", http.StatusFound)
+	}))
+	defer ts.Close()
+
+	s, err := New(ctx, config.Push{Subject: config.DefaultPushSubject}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk := newBrowserKeys(t)
+	if err := st.UpsertPushSubscription(ctx, store.PushSubscription{
+		UserID:   1,
+		Endpoint: ts.URL + "/redir",
+		P256dh:   bk.p256dh,
+		Auth:     bk.auth64,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.SendToUser(ctx, 1, Message{Title: "Test", Body: "Body", Tag: "t", URL: "./", ID: "1"})
+	if err == nil || res.Failed != 1 || res.Sent != 0 {
+		t.Fatalf("redirect send = %+v, err=%v; want Failed=1 and error", res, err)
+	}
+	if !strings.Contains(err.Error(), "302") {
+		t.Fatalf("expected 302 in error, got %v", err)
+	}
+	if secretHits.Load() != 0 {
+		t.Fatalf("redirect was followed: /secret hit %d times", secretHits.Load())
+	}
+}
+
+func TestSendPartialDeviceFailureAndNoPruneOn401Or403(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(http.StatusCreated)
+		case "/err500":
+			http.Error(w, "upstream boom", http.StatusInternalServerError)
+		case "/err401":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/err403":
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer ts.Close()
+
+	var logBuf bytes.Buffer
+	s, err := New(ctx, config.Push{Subject: config.DefaultPushSubject}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetLogger(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+	for _, path := range []string{"/ok", "/err500"} {
+		bk := newBrowserKeys(t)
+		if err := st.UpsertPushSubscription(ctx, store.PushSubscription{
+			UserID:   1,
+			Endpoint: ts.URL + path,
+			P256dh:   bk.p256dh,
+			Auth:     bk.auth64,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// SendToUser reports both the success and the failure.
+	res, err := s.SendToUser(ctx, 1, Message{Title: "Hi", Body: "Test", Tag: "t", URL: "./", ID: "1"})
+	if err == nil || res.Sent != 1 || res.Failed != 1 {
+		t.Fatalf("SendToUser partial = %+v, %v; want Sent=1 Failed=1 err!=nil", res, err)
+	}
+	// Send returns nil when at least one device succeeded and logs the failure.
+	if err := s.Send(ctx, 1, Message{Title: "Hi", Body: "Test", Tag: "t", URL: "./", ID: "1"}); err != nil {
+		t.Fatalf("Send partial returned error: %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "partial delivery failure") {
+		t.Fatalf("expected partial failure warning in log, got %q", logBuf.String())
+	}
+
+	// 401 and 403 must NOT prune subscriptions.
+	for _, path := range []string{"/err401", "/err403"} {
+		bk := newBrowserKeys(t)
+		if err := st.UpsertPushSubscription(ctx, store.PushSubscription{
+			UserID:   2,
+			Endpoint: ts.URL + path,
+			P256dh:   bk.p256dh,
+			Auth:     bk.auth64,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resAuth, err := s.SendToUser(ctx, 2, Message{Title: "Hi", Body: "Test", Tag: "t", URL: "./", ID: "2"})
+	if err == nil || resAuth.Failed != 2 || resAuth.Pruned != 0 {
+		t.Fatalf("401/403 result = %+v, err=%v", resAuth, err)
+	}
+	if n, _ := st.CountPushSubscriptions(ctx, 2); n != 2 {
+		t.Fatalf("401/403 pruned subscriptions: remaining=%d, want 2", n)
+	}
+}
+
+func TestVAPIDDiffersFromStore(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	priv1, pub1, err := wp.GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv2, pub2, err := wp.GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing stored yet -> no mismatch.
+	if VAPIDDiffersFromStore(ctx, config.Push{VAPIDPublic: pub1, VAPIDPrivate: priv1}, st) {
+		t.Fatal("expected false when store has no VAPID keys")
+	}
+	if _, err := st.SaveVAPID(ctx, store.VAPIDKeys{Public: pub1, Private: priv1}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Unconfigured [push] -> no mismatch.
+	if VAPIDDiffersFromStore(ctx, config.Push{}, st) {
+		t.Fatal("expected false when config has no VAPID keys")
+	}
+	// Same keys (even with padding) -> no mismatch.
+	pub1Padded := pub1 + strings.Repeat("=", (4-len(pub1)%4)%4)
+	if VAPIDDiffersFromStore(ctx, config.Push{VAPIDPublic: pub1Padded, VAPIDPrivate: priv1}, st) {
+		t.Fatal("expected false when configured keys match stored keys")
+	}
+	// Different keys -> mismatch.
+	if !VAPIDDiffersFromStore(ctx, config.Push{VAPIDPublic: pub2, VAPIDPrivate: priv2}, st) {
+		t.Fatal("expected true when configured keys differ from stored keys")
 	}
 }

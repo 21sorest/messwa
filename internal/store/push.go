@@ -70,15 +70,26 @@ type PushSubscription struct {
 	LastOKAt  time.Time
 }
 
+// MaxPushSubscriptionsPerUser caps how many browser endpoints one user can
+// keep registered. Saving past the cap evicts the least recently OK/created
+// subscriptions so the new one fits.
+const MaxPushSubscriptionsPerUser = 20
+
 // UpsertPushSubscription stores or updates a subscription. If another user
 // previously owned the same endpoint (a shared browser after a sign-in switch),
-// ownership moves to sub.UserID.
+// ownership moves to sub.UserID. When a user exceeds MaxPushSubscriptionsPerUser,
+// the least recently OK/created subscriptions are deleted so the new one fits.
 func (s *Store) UpsertPushSubscription(ctx context.Context, sub PushSubscription) error {
 	now := sub.CreatedAt
 	if now.IsZero() {
 		now = time.Now()
 	}
-	_, err := s.boardDB().ExecContext(ctx, `
+	tx, err := s.boardDB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO push_subscriptions(user_id, endpoint, p256dh, auth, user_agent, created_at)
 		VALUES(?, ?, ?, ?, ?, ?)
 		ON CONFLICT(endpoint) DO UPDATE SET
@@ -88,8 +99,22 @@ func (s *Store) UpsertPushSubscription(ctx context.Context, sub PushSubscription
 			user_agent = excluded.user_agent,
 			created_at = CASE WHEN user_id != excluded.user_id THEN excluded.created_at ELSE created_at END,
 			last_ok_at = CASE WHEN user_id != excluded.user_id THEN NULL ELSE last_ok_at END`,
-		sub.UserID, sub.Endpoint, sub.P256dh, sub.Auth, sub.UserAgent, now.Unix())
-	return err
+		sub.UserID, sub.Endpoint, sub.P256dh, sub.Auth, sub.UserAgent, now.Unix()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM push_subscriptions
+		WHERE user_id = ?
+		  AND endpoint NOT IN (
+			SELECT endpoint FROM push_subscriptions
+			WHERE user_id = ?
+			ORDER BY (endpoint = ?) DESC, COALESCE(last_ok_at, created_at) DESC, created_at DESC, rowid DESC
+			LIMIT ?
+		  )`,
+		sub.UserID, sub.UserID, sub.Endpoint, MaxPushSubscriptionsPerUser); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PushSubscriptions lists a user's registered push subscriptions, oldest first.

@@ -68,45 +68,73 @@ func (c *WebPushChannel) Send(ctx context.Context, batch Batch) error {
 		return err
 	}
 	if n == 0 {
-		return nil
+		return fmt.Errorf("%w: no push devices", ErrChannelUnavailable)
 	}
 
 	badge := c.currentBadge(ctx)
-	var msgs []webpush.Message
+	type plannedPush struct {
+		msg webpush.Message
+		ids []string
+	}
+	var planned []plannedPush
 	if len(entries) <= maxPushNotifications {
-		msgs = make([]webpush.Message, 0, len(entries))
+		planned = make([]plannedPush, 0, len(entries))
 		for _, e := range entries {
-			msgs = append(msgs, pushEntryMessage(e, badge))
+			planned = append(planned, plannedPush{
+				msg: pushEntryMessage(e, badge),
+				ids: e.ids,
+			})
 		}
 	} else {
-		msgs = make([]webpush.Message, 0, maxPushNotifications)
-		msgs = append(msgs, pushEntryMessage(entries[0], badge))
-		msgs = append(msgs, pushEntryMessage(entries[1], badge))
+		planned = make([]plannedPush, 0, maxPushNotifications)
+		planned = append(planned,
+			plannedPush{msg: pushEntryMessage(entries[0], badge), ids: entries[0].ids},
+			plannedPush{msg: pushEntryMessage(entries[1], badge), ids: entries[1].ids},
+		)
 		rest := entries[2:]
-		msgs = append(msgs, webpush.Message{
-			Title: fmt.Sprintf("%d more things need you", len(rest)),
-			Body:  "Open messwa to see them all.",
-			Tag:   "messwa-more",
-			URL:   "/",
-			Badge: badge,
-			ID:    "messwa-more",
-			Kind:  summaryKind(rest),
+		var restIDs []string
+		for _, e := range rest {
+			restIDs = append(restIDs, e.ids...)
+		}
+		planned = append(planned, plannedPush{
+			msg: webpush.Message{
+				Title: fmt.Sprintf("%d more things need you", len(rest)),
+				Body:  "Open messwa to see them all.",
+				Tag:   "messwa-more",
+				URL:   "./",
+				Badge: badge,
+				ID:    "messwa-more",
+				Kind:  summaryKind(rest),
+			},
+			ids: restIDs,
 		})
 	}
 
-	sent := 0
-	var errs []error
-	for _, msg := range msgs {
-		if err := c.sender.Send(ctx, batch.UserID, msg); err != nil {
+	var (
+		sentIDs   []string
+		failedIDs []string
+		errs      []error
+	)
+	for _, p := range planned {
+		if err := c.sender.Send(ctx, batch.UserID, p.msg); err != nil {
+			failedIDs = append(failedIDs, p.ids...)
 			errs = append(errs, err)
 			continue
 		}
-		sent++
+		sentIDs = append(sentIDs, p.ids...)
 	}
-	if sent == 0 && len(errs) > 0 {
-		return errors.Join(errs...)
+	if len(errs) == 0 {
+		return nil
 	}
-	return nil
+	joined := errors.Join(errs...)
+	if len(sentIDs) == 0 {
+		return joined
+	}
+	return &PartialError{
+		Sent:   sentIDs,
+		Failed: failedIDs,
+		Err:    joined,
+	}
 }
 
 // SendText implements TextSender for standalone notices like the weekly recap.
@@ -123,13 +151,13 @@ func (c *WebPushChannel) SendText(ctx context.Context, userID int64, text string
 		return err
 	}
 	if n == 0 {
-		return nil
+		return fmt.Errorf("%w: no push devices", ErrChannelUnavailable)
 	}
 	return c.sender.Send(ctx, userID, webpush.Message{
 		Title: "messwa",
 		Body:  body,
 		Tag:   "messwa-recap",
-		URL:   "/",
+		URL:   "./",
 		Badge: c.currentBadge(ctx),
 		ID:    "messwa-recap",
 	})
@@ -179,9 +207,9 @@ func pushEntryBody(e formattedEntry) string {
 
 func pushItemURL(id string) string {
 	if id == "" {
-		return "/"
+		return "./"
 	}
-	return "/#attn-" + url.PathEscape(id)
+	return "#attn-" + url.PathEscape(id)
 }
 
 func summaryKind(entries []formattedEntry) string {

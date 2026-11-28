@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"messwa/internal/config"
+	"messwa/internal/store"
 	"messwa/internal/webpush"
 )
 
@@ -101,7 +103,7 @@ func TestWebPushChannelSingleItemAndBadge(t *testing.T) {
 		Title: "Refund due",
 		Body:  "Dinner · Send ₹40 back to Asha.",
 		Tag:   "ref-1",
-		URL:   "/#attn-ref-1",
+		URL:   "#attn-ref-1",
 		Badge: 4,
 		ID:    "ref-1",
 		Kind:  "refund",
@@ -174,7 +176,7 @@ func TestWebPushChannelSummaryOverThree(t *testing.T) {
 		t.Fatalf("first two IDs = %q, %q, want a, b", got[0].msg.ID, got[1].msg.ID)
 	}
 	sum := got[2].msg
-	if sum.Title != "2 more things need you" || sum.URL != "/" || sum.Tag != "messwa-more" || sum.Badge != 5 {
+	if sum.Title != "2 more things need you" || sum.URL != "./" || sum.Tag != "messwa-more" || sum.Badge != 5 {
 		t.Fatalf("summary = %+v", sum)
 	}
 	if !webpush.IsRedKind(sum.Kind) {
@@ -182,7 +184,7 @@ func TestWebPushChannelSummaryOverThree(t *testing.T) {
 	}
 }
 
-func TestWebPushChannelZeroSubscriptionsSkips(t *testing.T) {
+func TestWebPushChannelZeroSubscriptionsReturnsUnavailable(t *testing.T) {
 	sender := &fakePushSender{subs: map[int64]int{}}
 	badgeCalled := false
 	ch := NewWebPushChannel(sender, func(context.Context) int {
@@ -194,11 +196,70 @@ func TestWebPushChannelZeroSubscriptionsSkips(t *testing.T) {
 		UserID: 9,
 		Items:  []Item{{ID: "x", Kind: "refund", Title: "Refund due", Detail: "Send ₹30"}},
 	})
-	if err != nil {
-		t.Fatalf("zero subs returned error: %v", err)
+	if !errors.Is(err, ErrChannelUnavailable) {
+		t.Fatalf("zero subs error = %v, want ErrChannelUnavailable", err)
 	}
 	if len(sender.messages()) != 0 || badgeCalled {
 		t.Fatalf("zero subs should not send or count badge: sent=%d badgeCalled=%v", len(sender.messages()), badgeCalled)
+	}
+}
+
+func TestWebPushDispatcherZeroSubsThenSubscribe(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	cfg := config.Default()
+	sender := &fakePushSender{subs: map[int64]int{}}
+	now := istTime(t, 13, 0, 0)
+	items := []Item{{ID: "ref-0", Kind: "refund", Title: "Refund due", Detail: "Send ₹30 back.", Meal: "lunch"}}
+
+	d := NewDispatcher(DispatcherConfig{
+		UserID:      1,
+		Store:       st,
+		Config:      func() *config.Config { return cfg },
+		Source:      func(context.Context) ([]Item, error) { return items, nil },
+		Now:         func() time.Time { return now },
+		BatchWindow: NoBatch,
+	})
+	d.Register(NewWebPushChannel(sender, func(context.Context) int { return 1 }))
+
+	// With 0 subscriptions: no alert_sends rows and no AlertSent rows.
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages()) != 0 {
+		t.Fatalf("sent %d messages with 0 subs, want 0", len(sender.messages()))
+	}
+	sends, err := st.CountAlertSendsSince(ctx, 1, ChannelWebPush, now.Add(-time.Hour))
+	if err != nil || sends != 0 {
+		t.Fatalf("alert_sends with 0 subs = %d, err=%v; want 0", sends, err)
+	}
+	deliv, err := st.AlertDeliveries(ctx, 1, ChannelWebPush)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deliv["ref-0"].Status != store.AlertOffline {
+		t.Fatalf("status with 0 subs = %+v, want offline", deliv["ref-0"])
+	}
+
+	// User subscribes and POST /api/push notifies ChannelOnline(ChannelWebPush).
+	sender.mu.Lock()
+	sender.subs[1] = 1
+	sender.mu.Unlock()
+	d.ChannelOnline(ChannelWebPush)
+	now = now.Add(5 * time.Second)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := sender.messages(); len(got) != 1 || got[0].msg.ID != "ref-0" {
+		t.Fatalf("after subscribe + ChannelOnline sent = %+v, want ref-0", got)
+	}
+	sends, err = st.CountAlertSendsSince(ctx, 1, ChannelWebPush, now.Add(-time.Hour))
+	if err != nil || sends != 1 {
+		t.Fatalf("alert_sends after delivery = %d, err=%v; want 1", sends, err)
+	}
+	deliv, _ = st.AlertDeliveries(ctx, 1, ChannelWebPush)
+	if deliv["ref-0"].Status != store.AlertSent {
+		t.Fatalf("status after delivery = %+v, want sent", deliv["ref-0"])
 	}
 }
 
@@ -208,27 +269,183 @@ func TestWebPushChannelAllFailAndPartialSuccess(t *testing.T) {
 		{ID: "i2", Kind: "blocked", Title: "Sale blocked", Detail: "two"},
 	}
 
-	// All fail -> returns error so Dispatcher retries.
+	// All fail -> returns plain error (not PartialError) so Dispatcher retries all.
 	allFail := &fakePushSender{
 		subs:    map[int64]int{1: 1},
 		sendErr: errors.New("push service HTTP 500"),
 	}
 	chFail := NewWebPushChannel(allFail, nil)
-	if err := chFail.Send(context.Background(), Batch{UserID: 1, Items: items}); err == nil {
+	err := chFail.Send(context.Background(), Batch{UserID: 1, Items: items})
+	if err == nil {
 		t.Fatal("expected error when every send fails")
 	}
+	var pe *PartialError
+	if errors.As(err, &pe) {
+		t.Fatalf("all-fail returned PartialError %+v, want plain error", pe)
+	}
 
-	// Partial success -> returns nil.
+	// Partial success -> returns PartialError tracking exact sent & failed IDs.
 	partial := &fakePushSender{
 		subs:     map[int64]int{1: 1},
 		sendErrs: []error{errors.New("push service HTTP 502"), nil},
 	}
 	chPartial := NewWebPushChannel(partial, nil)
-	if err := chPartial.Send(context.Background(), Batch{UserID: 1, Items: items}); err != nil {
-		t.Fatalf("partial success returned error: %v", err)
+	err = chPartial.Send(context.Background(), Batch{UserID: 1, Items: items})
+	if !errors.As(err, &pe) {
+		t.Fatalf("partial success err = %v, want *PartialError", err)
+	}
+	if !slices.Equal(pe.Sent, []string{"i2"}) || !slices.Equal(pe.Failed, []string{"i1"}) {
+		t.Fatalf("PartialError = Sent:%v Failed:%v, want Sent:[i2] Failed:[i1]", pe.Sent, pe.Failed)
 	}
 	if got := partial.messages(); len(got) != 1 || got[0].msg.ID != "i2" {
 		t.Fatalf("partial success sent = %+v, want only i2", got)
+	}
+
+	// Summary message failing covers all remaining item IDs.
+	four := []Item{
+		{ID: "a", Kind: "refund", Title: "Refund due", Detail: "d1"},
+		{ID: "b", Kind: "blocked", Title: "Sale blocked", Detail: "d2"},
+		{ID: "c", Kind: "delivery", Title: "Check QR", Detail: "d3"},
+		{ID: "d", Kind: "schedule", Title: "Schedule failed", Detail: "d4"},
+	}
+	sumFail := &fakePushSender{
+		subs:     map[int64]int{1: 1},
+		sendErrs: []error{nil, nil, errors.New("push service HTTP 503")},
+	}
+	err = NewWebPushChannel(sumFail, nil).Send(context.Background(), Batch{UserID: 1, Items: four})
+	pe = nil
+	if !errors.As(err, &pe) {
+		t.Fatalf("summary partial err = %v, want *PartialError", err)
+	}
+	if !slices.Equal(pe.Sent, []string{"a", "b"}) || !slices.Equal(pe.Failed, []string{"c", "d"}) {
+		t.Fatalf("summary PartialError = Sent:%v Failed:%v, want Sent:[a b] Failed:[c d]", pe.Sent, pe.Failed)
+	}
+}
+
+func TestWebPushDispatcherPartialFailureRetriesOnlyFailed(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	cfg := config.Default()
+	sender := &fakePushSender{
+		subs:     map[int64]int{1: 1},
+		sendErrs: []error{errors.New("push service HTTP 502"), nil},
+	}
+	now := istTime(t, 13, 0, 0)
+	// Sorted order puts refund (i1) before blocked (i2).
+	items := []Item{
+		{ID: "i1", Kind: "refund", Title: "Refund due", Detail: "Send ₹40 back."},
+		{ID: "i2", Kind: "blocked", Title: "Sale blocked", Detail: "Portal down"},
+	}
+
+	d := NewDispatcher(DispatcherConfig{
+		UserID:      1,
+		Store:       st,
+		Config:      func() *config.Config { return cfg },
+		Source:      func(context.Context) ([]Item, error) { return items, nil },
+		Now:         func() time.Time { return now },
+		BatchWindow: NoBatch,
+	})
+	d.Register(NewWebPushChannel(sender, func(context.Context) int { return 2 }))
+
+	// Step 1: i1 fails, i2 succeeds.
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deliv, err := st.AlertDeliveries(ctx, 1, ChannelWebPush)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deliv["i2"].Status != store.AlertSent {
+		t.Fatalf("i2 status = %+v, want sent", deliv["i2"])
+	}
+	if deliv["i1"].Status != store.AlertFailed || deliv["i1"].Attempts != 1 {
+		t.Fatalf("i1 status = %+v, want failed attempts=1", deliv["i1"])
+	}
+	if sends, _ := st.CountAlertSendsSince(ctx, 1, ChannelWebPush, now.Add(-time.Hour)); sends != 1 {
+		t.Fatalf("alert_sends = %d, want 1", sends)
+	}
+
+	// Within backoff (10s later): neither i1 nor i2 is sent.
+	now = now.Add(10 * time.Second)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages()) != 1 {
+		t.Fatalf("retried during backoff: %+v", sender.messages())
+	}
+
+	// After backoff (2m later): ONLY i1 is retried and sent; i2 is not duplicated.
+	now = now.Add(2 * time.Minute)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := sender.messages()
+	if len(got) != 2 || got[0].msg.ID != "i2" || got[1].msg.ID != "i1" {
+		t.Fatalf("messages = %+v, want [i2, i1]", got)
+	}
+	deliv, _ = st.AlertDeliveries(ctx, 1, ChannelWebPush)
+	if deliv["i1"].Status != store.AlertSent || deliv["i2"].Status != store.AlertSent {
+		t.Fatalf("final deliveries = %+v, want both sent", deliv)
+	}
+}
+
+func TestWhatsAppOfflineReAlertsAfterReconnect(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	cfg := config.Default()
+	pushSender := &fakePushSender{subs: map[int64]int{1: 1}}
+	now := istTime(t, 13, 0, 0)
+
+	waItem := Item{ID: "wa-offline", Kind: "whatsapp", Title: "WhatsApp disconnected", Account: true}
+	otherItem := Item{ID: "blk-1", Kind: "blocked", Title: "Sale blocked", Detail: "Portal down"}
+	items := []Item{waItem, otherItem}
+
+	d := NewDispatcher(DispatcherConfig{
+		UserID:      1,
+		Store:       st,
+		Config:      func() *config.Config { return cfg },
+		Source:      func(context.Context) ([]Item, error) { return items, nil },
+		Now:         func() time.Time { return now },
+		BatchWindow: NoBatch,
+	})
+	d.Register(NewWebPushChannel(pushSender, func(context.Context) int { return len(items) }))
+
+	// Outage 1: both items sent once.
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(pushSender.messages()) != 2 {
+		t.Fatalf("outage 1 sent %d messages, want 2", len(pushSender.messages()))
+	}
+
+	// Still offline: deduped.
+	now = now.Add(time.Minute)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(pushSender.messages()) != 2 {
+		t.Fatalf("still offline sent %d messages, want 2", len(pushSender.messages()))
+	}
+
+	// Reconnect (items clear).
+	items = nil
+	now = now.Add(time.Minute)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Outage 2 (and otherItem reappears): whatsapp alerts again, otherItem does NOT.
+	items = []Item{waItem, otherItem}
+	now = now.Add(time.Minute)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := pushSender.messages()
+	if len(got) != 3 {
+		t.Fatalf("after second outage sent %d messages (%+v), want 3 (only whatsapp re-alerted)", len(got), got)
+	}
+	if got[2].msg.ID != "wa-offline" || got[2].msg.Kind != "whatsapp" {
+		t.Fatalf("third message = %+v, want wa-offline", got[2].msg)
 	}
 }
 
@@ -267,7 +484,7 @@ func TestWebPushChannelWhatsAppKindViaDispatcher(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("web_push sent %d messages, want 1", len(got))
 	}
-	if got[0].msg.Title != "WhatsApp disconnected" || got[0].msg.Kind != "whatsapp" || got[0].msg.URL != "/#attn-wa-offline" || got[0].msg.Badge != 1 {
+	if got[0].msg.Title != "WhatsApp disconnected" || got[0].msg.Kind != "whatsapp" || got[0].msg.URL != "#attn-wa-offline" || got[0].msg.Badge != 1 {
 		t.Fatalf("whatsapp kind push msg = %+v", got[0].msg)
 	}
 }
@@ -284,7 +501,7 @@ func TestWebPushChannelURLEscaping(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := sender.messages()
-	wantURL := "/#attn-" + url.PathEscape(oddID)
+	wantURL := "#attn-" + url.PathEscape(oddID)
 	if len(got) != 1 || got[0].msg.URL != wantURL {
 		t.Fatalf("URL = %q, want %q", got[0].msg.URL, wantURL)
 	}
@@ -313,7 +530,7 @@ func TestWebPushChannelRecapTextSender(t *testing.T) {
 		Title: "messwa",
 		Body:  "Weekly recap\nSold 4 meals for ₹180.\nSaved ₹60 vs waste.",
 		Tag:   "messwa-recap",
-		URL:   "/",
+		URL:   "./",
 		Badge: 2,
 		ID:    "messwa-recap",
 	}
@@ -331,9 +548,9 @@ func TestWebPushChannelRecapTextSender(t *testing.T) {
 		t.Fatalf("long recap body len=%d body=%q", n, got[1].msg.Body)
 	}
 
-	// Zero subscriptions and blank text skip sending.
-	if err := ch.SendText(ctx, 2, "Should skip"); err != nil {
-		t.Fatal(err)
+	// Zero subscriptions returns ErrChannelUnavailable; blank text skips sending.
+	if err := ch.SendText(ctx, 2, "Should report unavailable"); !errors.Is(err, ErrChannelUnavailable) {
+		t.Fatalf("zero-sub SendText err = %v, want ErrChannelUnavailable", err)
 	}
 	if err := ch.SendText(ctx, 1, "   \n  "); err != nil {
 		t.Fatal(err)

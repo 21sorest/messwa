@@ -5,14 +5,16 @@
 // and the static cache headers work exactly as they do without it.
 
 // pushView turns a push payload into what showNotification takes. The
-// server sends {title, body, tag, url, badge, id}; url must stay on this
-// site, anything else opens the home page.
-function pushView(m, origin) {
+// server sends {title, body, tag, url, badge, id}. url is relative to the
+// dashboard (base, the worker's scope) and must stay inside it; anything
+// else opens the home page.
+function pushView(m, base) {
   m = m && typeof m === 'object' ? m : {};
-  let url = origin + '/';
+  const home = new URL('./', base);
+  let url = home.href;
   try {
-    const u = new URL(typeof m.url === 'string' && m.url ? m.url : '/', origin + '/');
-    if (u.origin === origin) url = u.href;
+    const u = new URL(typeof m.url === 'string' && m.url ? m.url : './', home);
+    if (u.origin === home.origin && u.pathname.startsWith(home.pathname)) url = u.href;
   } catch {}
   const badge = Number.isInteger(m.badge) && m.badge >= 0 ? m.badge : null;
   return {
@@ -31,13 +33,14 @@ function pushView(m, origin) {
 if (typeof module !== 'undefined') module.exports = { pushView };
 
 if (typeof self !== 'undefined' && typeof ServiceWorkerGlobalScope !== 'undefined' && self instanceof ServiceWorkerGlobalScope) {
+  const base = self.registration.scope;
   self.addEventListener('install', () => self.skipWaiting());
   self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
   self.addEventListener('push', (e) => {
     let m = {};
     try { m = e.data ? e.data.json() : {}; } catch { m = { body: e.data ? e.data.text() : '' }; }
-    const v = pushView(m, self.location.origin);
+    const v = pushView(m, base);
     const jobs = [self.registration.showNotification(v.title, v.options)];
     if (v.badge !== null && 'setAppBadge' in navigator) {
       jobs.push((v.badge ? navigator.setAppBadge(v.badge) : navigator.clearAppBadge()).catch(() => {}));
@@ -48,14 +51,16 @@ if (typeof self !== 'undefined' && typeof ServiceWorkerGlobalScope !== 'undefine
   // A tap focuses a dashboard tab and takes it to the item, or opens one.
   self.addEventListener('notificationclick', (e) => {
     e.notification.close();
-    const url = (e.notification.data && e.notification.data.url) || self.location.origin + '/';
+    const url = (e.notification.data && e.notification.data.url) || base;
     e.waitUntil((async () => {
       const tabs = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const tab = tabs.find((c) => c.url === url) || tabs.find((c) => new URL(c.url).origin === self.location.origin);
+      const tab = tabs.find((c) => c.url === url) || tabs.find((c) => c.url.startsWith(base));
       if (tab) {
-        const t = await tab.focus();
-        if (t.url !== url && 'navigate' in t) await t.navigate(url).catch(() => {});
-        return;
+        try {
+          const t = await tab.focus();
+          if (t.url !== url && 'navigate' in t) await t.navigate(url);
+          return;
+        } catch { /* some browsers refuse focus or navigate; open a window */ }
       }
       await self.clients.openWindow(url);
     })());

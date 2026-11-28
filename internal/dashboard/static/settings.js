@@ -159,7 +159,14 @@ $('saveBtn').addEventListener('click', async () => {
 });
 // The Notifications card saves its own keys. Take them in without losing
 // edits made elsewhere on this page.
+let notifyEarly = null; // a notify-saved that came before the first load
 document.addEventListener('notify-saved', (e) => {
+  // Saved before this page had loaded: apply it once the load lands, which
+  // may have read the settings before this save.
+  if (!D) {
+    notifyEarly = { state: e.detail.state, keys: [...(notifyEarly ? notifyEarly.keys : []), ...e.detail.keys] };
+    return;
+  }
   D = e.detail.state;
   for (const k of e.detail.keys) draft[k] = clone(D.values[k]);
   repaint();
@@ -995,6 +1002,10 @@ $('varHelp').addEventListener('click', (e) => { if (e.target === $('varHelp')) $
   } catch (e) {
     showErr(e);
     return;
+  }
+  if (notifyEarly) {
+    for (const k of notifyEarly.keys) D.values[k] = clone(notifyEarly.state.values[k]);
+    notifyEarly = null;
   }
   draft = clone(D.values);
   $('tabs').hidden = false;

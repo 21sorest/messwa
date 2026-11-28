@@ -178,12 +178,29 @@ func TestValidatePushEndpoint(t *testing.T) {
 		{"bare google.com fcm path", "https://google.com/fcm/send/abc", false},
 		{"google suffix trick", "https://jmt17.google.com.evil.test/fcm/send/abc", false},
 		{"google encoded path trick", "https://jmt17.google.com/%2Ffcm/send/abc", false},
+		{"google dotdot traversal", "https://jmt17.google.com/fcm/../search", false},
+		{"google dot segment", "https://jmt17.google.com/fcm/./send/abc", false},
+		{"google encoded dotdot", "https://jmt17.google.com/fcm/%2e%2e/search", false},
+		{"google encoded dotdot upper", "https://jmt17.google.com/fcm/%2E%2E/search", false},
+		{"google encoded slash in path", "https://jmt17.google.com/fcm/send%2fabc", false},
+		{"google double slash", "https://jmt17.google.com/fcm//send/abc", false},
+		{"google trailing slash on fcm", "https://jmt17.google.com/fcm/", false},
+		{"google trailing slash on fcm send", "https://jmt17.google.com/fcm/send/", false},
 
 		// SSRF and malformed tricks.
 		{"empty", "", false},
 		{"http scheme", "http://fcm.googleapis.com/fcm/send/abc", false},
 		{"arbitrary googleapis subdomain", "https://www.googleapis.com/storage/v1/b", false},
 		{"fcm subdomain", "https://sub.fcm.googleapis.com/fcm/send/abc", false},
+		{"fcm dotdot segment", "https://fcm.googleapis.com/fcm/../other", false},
+		{"fcm dot segment", "https://fcm.googleapis.com/fcm/./send/abc", false},
+		{"fcm encoded dot", "https://fcm.googleapis.com/fcm/%2e%2e/other", false},
+		{"fcm encoded slash", "https://fcm.googleapis.com/fcm/send%2fother", false},
+		{"apple dot segment", "https://web.push.apple.com/./Q123", false},
+		{"mozilla dotdot segment", "https://updates.push.services.mozilla.com/wpush/../secret", false},
+		{"wns dotdot segment", "https://wns2-bl2p.notify.windows.com/w/../x/", false},
+		{"backslash in path", "https://fcm.googleapis.com/fcm/send\\abc", false},
+		{"encoded backslash", "https://fcm.googleapis.com/fcm/send%5cabc", false},
 		{"suffix trick", "https://fcm.googleapis.com.evil.test/", false},
 		{"query trick", "https://evil.test/?x=fcm.googleapis.com", false},
 		{"userinfo trick", "https://user@fcm.googleapis.com/", false},
@@ -221,6 +238,12 @@ func TestPushValidation(t *testing.T) {
 	c := d.as(t, accounts.Member)
 
 	p256, auth := testSubKeys(t)
+	badPoint := make([]byte, 65)
+	badPoint[0] = 0x04
+	badPoint64 := base64.RawURLEncoding.EncodeToString(badPoint)
+	shortKey := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	shortAuth := base64.RawURLEncoding.EncodeToString(make([]byte, 15))
+	longAuth := base64.RawURLEncoding.EncodeToString(make([]byte, 17))
 	validEP := "https://fcm.googleapis.com/fcm/send/test-1"
 	cases := map[string]struct {
 		body    any
@@ -239,6 +262,12 @@ func TestPushValidation(t *testing.T) {
 		"long p256dh":     {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": strings.Repeat("x", maxPushKey+1), "auth": auth}}, "Invalid push subscription keys"},
 		"long auth":       {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": p256, "auth": strings.Repeat("x", maxPushKey+1)}}, "Invalid push subscription keys"},
 		"whitespace keys": {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": "a b", "auth": auth}}, "Invalid push subscription keys"},
+		"bad b64 p256dh":  {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": "!!!not-base64!!!", "auth": auth}}, "Invalid push subscription keys"},
+		"short p256dh":    {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": shortKey, "auth": auth}}, "Invalid push subscription keys"},
+		"off-curve p256":  {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": badPoint64, "auth": auth}}, "Invalid push subscription keys"},
+		"short auth":      {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": p256, "auth": shortAuth}}, "Invalid push subscription keys"},
+		"long auth bytes": {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": p256, "auth": longAuth}}, "Invalid push subscription keys"},
+		"bad b64 auth":    {map[string]any{"endpoint": validEP, "keys": map[string]string{"p256dh": p256, "auth": "!!!"}}, "Invalid push subscription keys"},
 	}
 	for name, tc := range cases {
 		res := c.send(t, "POST", "/api/push", tc.body)
@@ -256,7 +285,19 @@ func TestPushValidation(t *testing.T) {
 		}
 	}
 
-	res := c.send(t, "DELETE", "/api/push", map[string]string{"endpoint": ""})
+	// Padded base64url keys are accepted and normalized.
+	p256Padded := p256 + strings.Repeat("=", (4-len(p256)%4)%4)
+	authPadded := auth + strings.Repeat("=", (4-len(auth)%4)%4)
+	res := c.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": validEP,
+		"keys":     map[string]string{"p256dh": p256Padded, "auth": authPadded},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("padded base64url keys rejected: %d", res.StatusCode)
+	}
+
+	res = c.send(t, "DELETE", "/api/push", map[string]string{"endpoint": ""})
 	var delErr map[string]string
 	json.NewDecoder(res.Body).Decode(&delErr)
 	res.Body.Close()
@@ -452,7 +493,7 @@ func TestPushTestEndpoint(t *testing.T) {
 		Title: "Test alert",
 		Body:  "Push works on this device.",
 		Tag:   "messwa-test",
-		URL:   "/settings.html#notify",
+		URL:   "settings.html#notify",
 		Badge: 1,
 		ID:    "test",
 	}
@@ -527,5 +568,123 @@ func TestPushMultiAccountSharedVAPIDAndBrowser(t *testing.T) {
 	member.get(t, "/api/push", &sMember)
 	if sAdmin.Devices != 0 || sMember.Devices != 1 {
 		t.Fatalf("shared browser switch across accounts: admin=%d member=%d", sAdmin.Devices, sMember.Devices)
+	}
+}
+
+func TestPushTestHidesUpstreamBody(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	ms := mcpserver.New(cfg, st, nil)
+
+	pushSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "secret-upstream-token-xyz", http.StatusBadGateway)
+	}))
+	defer pushSrv.Close()
+
+	savedClient := pushHTTPClient
+	pushHTTPClient = pushSrv.Client()
+	t.Cleanup(func() { pushHTTPClient = savedClient })
+
+	pushSrvURL, _ := url.Parse(pushSrv.URL)
+	savedAllowHost := allowPushHost
+	allowPushHost = func(hostPort string) bool { return hostPort == pushSrvURL.Host }
+	t.Cleanup(func() { allowPushHost = savedAllowHost })
+
+	d := startDashboard(t, cfg, st, ms, NewHub())
+	member := d.as(t, accounts.Member)
+	p256, auth := testSubKeys(t)
+	res := member.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": pushSrv.URL + "/fail",
+		"keys":     map[string]string{"p256dh": p256, "auth": auth},
+	})
+	res.Body.Close()
+
+	res = member.send(t, "POST", "/api/push/test", nil)
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502; body=%s", res.StatusCode, raw)
+	}
+	if strings.Contains(string(raw), "secret-upstream-token-xyz") {
+		t.Fatalf("upstream response body leaked to browser: %s", raw)
+	}
+	var errResp map[string]string
+	json.Unmarshal(raw, &errResp)
+	if errResp["error"] != "Couldn't reach the push service" {
+		t.Fatalf("error = %q, want generic message", errResp["error"])
+	}
+}
+
+func TestPushNilStoreGuard(t *testing.T) {
+	cfg := config.Default()
+	// Configure VAPID keys so webpush.New would otherwise succeed with a nil store.
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Push.VAPIDPublic = base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
+	cfg.Push.VAPIDPrivate = base64.RawURLEncoding.EncodeToString(priv.Bytes())
+
+	st := newTestStore(t)
+	// Server with nil store; auth still uses st via startDashboard.
+	d := startDashboard(t, cfg, st, mcpserver.New(cfg, nil, nil), NewHub())
+	c := d.as(t, accounts.Member)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{"GET", "/api/push", nil},
+		{"POST", "/api/push", map[string]any{}},
+		{"DELETE", "/api/push", map[string]any{}},
+		{"POST", "/api/push/test", nil},
+	} {
+		var res *http.Response
+		if tc.method == "GET" {
+			var err error
+			res, err = c.Get(d.URL + tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			res = c.send(t, tc.method, tc.path, tc.body)
+		}
+		var errResp map[string]string
+		json.NewDecoder(res.Body).Decode(&errResp)
+		res.Body.Close()
+		if res.StatusCode != http.StatusInternalServerError || errResp["error"] != "Push notifications are unavailable" {
+			t.Errorf("%s %s with nil store = %d %v, want 500 Push notifications are unavailable", tc.method, tc.path, res.StatusCode, errResp)
+		}
+	}
+}
+
+type pushNotifyDevice struct {
+	testDevice
+	subscribed int
+}
+
+func (d *pushNotifyDevice) PushSubscribed() { d.subscribed++ }
+
+func TestPushSubscribeCallsPushNotifier(t *testing.T) {
+	cfg := config.Default()
+	st := newTestStore(t)
+	ms := mcpserver.New(cfg, st, nil)
+	dev := &pushNotifyDevice{testDevice: testDevice{name: "dev"}}
+	d := startDashboard(t, cfg, st, ms, NewHub())
+	c := d.as(t, accounts.Member)
+	ms.BindAccount(c.user.ID, dev)
+
+	p256, auth := testSubKeys(t)
+	res := c.send(t, "POST", "/api/push", map[string]any{
+		"endpoint": "https://fcm.googleapis.com/fcm/send/notify-hook",
+		"keys":     map[string]string{"p256dh": p256, "auth": auth},
+	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/push = %d, want 200", res.StatusCode)
+	}
+	if dev.subscribed != 1 {
+		t.Fatalf("PushSubscribed calls = %d, want 1", dev.subscribed)
 	}
 }

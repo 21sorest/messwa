@@ -1121,7 +1121,7 @@ When something needs you, Auction House and My Sales show a "needs you" banner u
 
 Done hides an issue for you until it changes. It doesn't send a refund or retry a delivery. Resolutions are saved per user in the account database. Disconnects and failed posts have no Done button; they clear once WhatsApp reconnects or the post goes through.
 
-Alert me turns on browser alerts after the browser asks for permission. Each issue alerts once per browser, and nothing fires for issues already listed when you turned alerts on. Alerts only work while a dashboard tab is open, and the list refreshes every 15 seconds. They aren't push notifications while the app is closed.
+The list refreshes every 15 seconds. The tab title shows how many issues are open, the favicon gets a red dot, and an installed app shows the count on its icon. Alert me links to the Notifications card on the settings page. It shows until this browser gets push alerts.
 
 #### Push alerts
 

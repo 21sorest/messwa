@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -188,5 +189,133 @@ func TestPushSharedAcrossPrivateStores(t *testing.T) {
 	}
 	if n, _ := root.CountPushSubscriptions(ctx, 2); n != 1 {
 		t.Fatalf("root store does not see user 2 endpoint: count=%d", n)
+	}
+}
+
+func TestPushSubscriptionCap(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "cap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	base := time.Unix(1700000000, 0)
+	// Fill user 1 to the cap (20) and give user 2 one subscription.
+	for i := range MaxPushSubscriptionsPerUser {
+		if err := st.UpsertPushSubscription(ctx, PushSubscription{
+			UserID:    1,
+			Endpoint:  fmt.Sprintf("https://push.example/ep-%02d", i),
+			P256dh:    "k",
+			Auth:      "a",
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertPushSubscription(ctx, PushSubscription{
+		UserID:    2,
+		Endpoint:  "https://push.example/u2",
+		P256dh:    "k",
+		Auth:      "a",
+		CreatedAt: base,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark ep-00 (oldest created) as OK very recently so ep-01 becomes the least
+	// recently OK/created subscription.
+	if err := st.MarkPushSubscriptionOK(ctx, "https://push.example/ep-00", base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert 21st subscription for user 1.
+	epNew := "https://push.example/ep-new"
+	if err := st.UpsertPushSubscription(ctx, PushSubscription{
+		UserID:    1,
+		Endpoint:  epNew,
+		P256dh:    "k-new",
+		Auth:      "a-new",
+		CreatedAt: base.Add(2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	subs, err := st.PushSubscriptions(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != MaxPushSubscriptionsPerUser {
+		t.Fatalf("user 1 count = %d, want %d", len(subs), MaxPushSubscriptionsPerUser)
+	}
+	has := map[string]bool{}
+	for _, s := range subs {
+		has[s.Endpoint] = true
+	}
+	if !has["https://push.example/ep-00"] {
+		t.Fatal("recently OK ep-00 was evicted")
+	}
+	if has["https://push.example/ep-01"] {
+		t.Fatal("least recently OK/created ep-01 was not evicted")
+	}
+	if !has[epNew] {
+		t.Fatal("newly inserted ep-new missing")
+	}
+	// User 2 was unaffected.
+	if n, _ := st.CountPushSubscriptions(ctx, 2); n != 1 {
+		t.Fatalf("user 2 count = %d, want 1", n)
+	}
+
+	// Re-upserting an existing subscription at the cap does not drop any device.
+	if err := st.UpsertPushSubscription(ctx, PushSubscription{
+		UserID:    1,
+		Endpoint:  "https://push.example/ep-02",
+		P256dh:    "k-updated",
+		Auth:      "a-updated",
+		CreatedAt: base.Add(3 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st.CountPushSubscriptions(ctx, 1); n != MaxPushSubscriptionsPerUser {
+		t.Fatalf("count after existing upsert = %d, want %d", n, MaxPushSubscriptionsPerUser)
+	}
+}
+
+func TestClearAlertDeliveriesForItem(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "alerts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Unix(1700000000, 0)
+	if err := st.RecordAlertSentBatch(ctx, 1, "web_push", []string{"wa", "other"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordAlertOutcome(ctx, 1, "whatsapp", []string{"wa"}, AlertOffline, "down", time.Time{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordAlertSentBatch(ctx, 2, "web_push", []string{"wa"}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.ClearAlertDeliveriesForItem(ctx, 1, "wa"); err != nil {
+		t.Fatal(err)
+	}
+	u1Push, _ := st.AlertDeliveries(ctx, 1, "web_push")
+	if _, ok := u1Push["wa"]; ok {
+		t.Fatal("user 1 web_push wa row still present")
+	}
+	if _, ok := u1Push["other"]; !ok {
+		t.Fatal("user 1 web_push other row was deleted")
+	}
+	u1WA, _ := st.AlertDeliveries(ctx, 1, "whatsapp")
+	if _, ok := u1WA["wa"]; ok {
+		t.Fatal("user 1 whatsapp wa row still present")
+	}
+	u2Push, _ := st.AlertDeliveries(ctx, 2, "web_push")
+	if _, ok := u2Push["wa"]; !ok {
+		t.Fatal("user 2 wa row was deleted")
 	}
 }

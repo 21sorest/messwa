@@ -664,6 +664,22 @@ async function send(method, path, body) {
   return data;
 }
 
+// signOut ends the session. It first stops push alerts on this browser so
+// the next person to sign in here doesn't get them. That part gives up
+// after a few seconds; signing out never waits on it.
+async function signOut() {
+  const dropPush = (async () => {
+    if (!('serviceWorker' in navigator)) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return;
+    await send('DELETE', 'api/push', { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe();
+  })().catch(() => {});
+  await Promise.race([dropPush, new Promise((r) => setTimeout(r, 3000))]);
+  try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
+}
+
 // userLink fills the header's account link with the user's name.
 function userLink(m) {
   const a = $('accountLink');
