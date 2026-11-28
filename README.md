@@ -141,7 +141,7 @@ While a [sell task](#sell-tasks) runs, users get a MY SALE box above the board, 
 - **Clock.** Minutes until the meal ends. A ✓ or ✕ once the task is over.
 - **Price bar.** Your floor on the left, the opening price on the right. The green part is every price the bot takes right now, the arrow is its lowest, and the gold tick is the target it picked from the market's median ask. With `smart_haggle` on, the lowest slides left over the last two hours, and 🔒 means it's held at the target because three or more buyers are active. With it off, the lowest is your floor all the time. Dots are buyers' offers, hollow when the buyer needs you.
 - **Posts.** One pill per group, showing its newest copy, with ×3 when the bot posted there three times. Gold is your post and the bar after it is the listings posted in that group since, red once more than 15 have buried it. A dashed red pill failed, with WhatsApp's error code (479 and the like). While the task runs, ↻ on a failed pill posts the offer in that group again; if it fails again, the new pill gets its own ↻.
-- **Buyers.** Pixel heads in reply order, the same heads as on the sales page. The border is their state: blue haggling, gold agreed and waiting, green paying (the ring is their two minutes), red needs you (!), amber check (?, usually a screenshot instead of a WhatsApp Pay payment), grey gone. ♥ marks a saved contact. The chip under a head is their price.
+- **Buyers.** Pixel heads in reply order, the same heads as on the sales page. The border is their state: blue haggling, gold agreed and waiting, green paying (the ring is their five minutes), red needs you (!), amber check (?, usually a screenshot instead of a WhatsApp Pay payment), grey gone. ♥ marks a saved contact. The chip under a head is their price.
 - **Squares, top right.** Every task for this meal, so a restart doesn't lose the story: grey crossed cancelled, green live or sold.
 - **Market.** Every open listing for the same meal and mess, cheapest first, yours in gold. Your listing also gets a gold outline on the board.
 
@@ -455,7 +455,7 @@ The first buyer must reply privately to the quoted post within ten minutes
 [reposts](#offer-settings) on, the ten minutes run from the last copy.
 Later buyers who quote the same offer join the queue in arrival order. Only
 the current buyer gets payment instructions (`ok 1`, then `pay using whatsapp pay pls, not gpay/upi`,
-then `ill send the qr right after`). That buyer has up to two minutes
+then `ill send the qr right after`). That buyer has up to five minutes
 to pay, or can drop out with `not interested`, `nvm` and the like. The bot finishes checking
 any payment it received on time before it moves on to the next buyer. A
 payment from a previous buyer cannot release the QR after their turn ends.
@@ -608,7 +608,7 @@ such a DM joins the same queue, after anyone already in it, if:
   from your phone while the offer is up. This keeps the bot out of a chat
   you're already having.
 
-The buyer then gets the usual payment request and the same two minutes,
+The buyer then gets the usual payment request and the same five minutes,
 and only a matching WhatsApp Pay payment from them releases the QR.
 Everything else works as for quoted replies: one turn per person, the floor
 price, and for sell tasks the send limits. With `handoff = "on_reply"` the
@@ -638,13 +638,13 @@ still matches a contact saved under their number. `-buyers` doesn't apply to
 **Payment images.** Some buyers pay by UPI outside WhatsApp Pay and send a
 screenshot. The bot can't read those, so by default the image doesn't count.
 The buyer hears `cant check screenshots, pay using whatsapp pay pls` once,
-and their two minutes keep running. With `accept_payment_images = true` (or
+and their five minutes keep running. With `accept_payment_images = true` (or
 `-accept-payment-images`), an image counts as the payment if:
 
 - it's an image message, in a DM from the buyer whose payment turn it is;
 - it arrives after the bot sent them the payment prompt, so after they
   agreed a price;
-- it's inside their pay window: their two minutes, or until the meal ends
+- it's inside their pay window: their five minutes, or until the meal ends
   for `-peer`.
 
 Then the sale goes on as after a WhatsApp Pay payment: the QR goes out, the
@@ -872,7 +872,7 @@ readable amount gets the QR without paying, so check payments yourself
 afterwards.
 
 With the setting off, or `-assume-unreadable-payment=false` for one run, the
-bot logs a warning and sends nothing. In a group sale the buyer's two minutes
+bot logs a warning and sends nothing. In a group sale the buyer's five minutes
 then run out as usual. Check the buyer's chat and deliver by hand if they
 paid.
 
@@ -987,7 +987,7 @@ What a task does:
 3. Takes everyone who replies privately to any copy, in reply order. A plain DM that doesn't quote a post counts only with `[sell] accept_plain_dms = true`, under the rules in [Offer settings](#offer-settings). With `[sell] buyers = "unsaved_only"`, saved contacts are skipped and get nothing (see [Saved contacts](#offer-settings)).
    Also goes after people who asked for the meal first. With `[sell] message_buy_posts` (on by default), right after the first copy posts and then every minute, the task finds open buy posts in the groups for the same meal and date that name its mess or no mess, and its diet or no diet. "Open" means not sold, withdrawn or deleted. Each poster gets one private reply to their post, like `have bakul non-veg lunch`, and joins the queue as if they had replied to the offer, so a negotiating task follows with its price. One run of a task messages at most 10 posters, stops while it has 20 or fewer sends left, and never messages anyone already among its buyers, so a restart doesn't repeat it. Tasks with `handoff = on_reply` skip this, and `buyers = "unsaved_only"` still applies. `sell_task_events` logs each one as `buy_post`.
 4. With `max_price` above `min_price`, negotiates with each of them at once (see [Negotiation](#negotiation)). Buyers who agree a price queue to pay, highest price first and in the order they agreed among equal prices. With the two prices equal, every buyer queues to pay that price.
-5. Asks the first buyer in the pay queue to pay their price within two minutes. They can drop out with `not interested`, `nvm` and the like. Then the next buyer gets a turn, as in `deliver-qr -group`.
+5. Asks the first buyer in the pay queue to pay their price within five minutes. They can drop out with `not interested`, `nvm` and the like. Then the next buyer gets a turn, as in `deliver-qr -group`.
 6. Sends the QR after a matching WhatsApp Pay payment (or, with `[sell] accept_payment_images = true`, an unverified image from that buyer after the prompt; see [Payment images](#offer-settings)), stops posting copies, tells everyone else who replied `sold sorry`, reacts ✅ to the meal's offer posts, and ends as `sold`.
 
 Tasks on the same account for the same date, meal, mess and diet share a pool when they negotiate with `handoff = "never"`. Fixed-price and handoff tasks sell separately. The oldest active task posts for the pool, for example `sell bakul non-veg lunch x2 55`. With `show_price`, the shared price is the average of the active tasks' `max_price`, rounded to the price unit; negotiation opens there and can go down to the pool's lowest floor.
@@ -1058,9 +1058,11 @@ After two counters the next one is its lowest. A buyer still below that after th
 
 **A buyer who passes** gets one lower price before the bot lets them go. Above the target, that's the target. At or below the target, it's halfway from the current price to `min_price` in ₹5 steps, at least one step down: `70` with a floor of 60 becomes `how about 65`. This can go under the lowest the bot would otherwise take right now, since the buyer is leaving anyway; `min_price` still holds. A buyer who has heard `final offer`, or whose price is already `min_price`, ends as `passed` with no counter. So does a buyer who says they bought one elsewhere (`bought already`, `got one`, `nope, got it`): a lower price won't bring them back, even when the same burst also says `nvm`. The task's events show what the bot read as `pass_bought`. The counter shows in the task's events as `pass_counter`. A pass that names a price (`too much, 40?`) is an offer and goes through the offer rules instead.
 
-**Agreeing and paying.** A buyer who agrees gets the usual payment prompt at once, at the agreed price, and reserves the meal for their 2-minute payment turn (in a pool, other meals stay open until every meal in the pool is reserved). While the listing is reserved, other negotiation sessions pause without quoting, nudging or timing out, reposts and buy-post sweeps wait, and no higher offer can preempt the active holder. If the holder pays, waiting buyers cleanly hear `sold sorry`. If the holder times out, passes, or backs out, paused sessions resume immediately and answer any messages they sent while waiting. If another buyer pays a price the bot quoted them before their turn while nobody holds the meal, they get the QR; if someone holds the meal, that payment isn't honoured and the buyer shows in `needs_you` with the amount to send back.
+**Agreeing and paying.** A buyer who agrees gets the usual payment prompt at once, at the agreed price, and reserves the meal for their 5-minute payment turn (in a pool, other meals stay open until every meal in the pool is reserved). While the listing is reserved, other negotiation sessions pause without quoting, nudging or timing out, reposts and buy-post sweeps wait, and no higher offer can preempt the active holder. If the holder pays, waiting buyers cleanly hear `sold sorry`. If the holder times out, passes, or backs out, paused sessions resume immediately and answer any messages they sent while waiting. If another buyer pays a price the bot quoted them before their turn while nobody holds the meal, they get the QR; if someone holds the meal, that payment isn't honoured and the buyer shows in `needs_you` with the amount to send back.
 
 **Buyers who need you.** The bot stops talking to a buyer, without ending the task, when they send two messages it can't read in a row (it restates its price once first), stay below its lowest, ask to pay some other way a second time, say they paid but no WhatsApp Pay payment arrives within a minute, or reach the limit of 6 replies (a two-message reply counts once). `sell_task_status` lists them under `needs_you` with why, a `wa.me` link, the bot's last price and their last offer. To sell to one of them yourself, cancel the task and use `deliver-qr -peer`. Lowering the floor also lists buyers whose offer it now meets; see [Changing prices](#changing-prices).
+
+**A payment that lands after the turn.** If a buyer's turn runs out and they then send a screenshot or say they paid, they go back to the front of the pay queue at the price they agreed, with no second prompt. Their next turn counts payments from their first prompt and rereads the screenshots they sent since. A bare "paid" does this once; after that only a new screenshot does. If another buyer gets the meal first, the late payer hears `sold sorry` and shows as a refund due for their agreed price. This lives in memory, so a restart forgets who paid late.
 
 **A buyer who goes quiet** after the first price gets one lower price as a bare number after two minutes, then times out with no further follow-ups. A later reply resumes negotiation at that price. A buyer who writes after the first price gets no silence follow-up. At the floor, nothing more is sent. The discount is recorded as `nudged` and counts toward the reply limit.
 
@@ -1087,7 +1089,7 @@ Every DM the bot sends comes from `buyer_text.go`, with the built-in lines in `i
 | The QR | captioned with the mess and meal, e.g. `kadamba lunch` |
 | Sold to someone else | `sold sorry` |
 
-The payment prompt names WhatsApp Pay and rules out GPay and UPI because a payment to the number never reaches the bot. It doesn't give a deadline; the two minutes still apply.
+The payment prompt names WhatsApp Pay and rules out GPay and UPI because a payment to the number never reaches the bot. It doesn't give a deadline; the five minutes still apply.
 
 #### Bot wording
 
@@ -1108,7 +1110,7 @@ Templates fill in variables in braces. The **?** button on the tab lists them wi
 | `{ends}` | `2:30` | When the sale stops |
 | `{left}` | `25 min` | Time left until then |
 | `{was}` | `40` | The price before this one, in the counter, quiet drop and lowest messages |
-| `{wait}` | `2 min` | The payment window, in the "someone's paying" and outbid messages |
+| `{wait}` | `5 min` | The payment window, in the "someone's paying" and outbid messages |
 
 Square brackets mark an optional bit, dropped when a variable inside it is empty: `its {price}[, for {day}]` sends `its 35` for today's meal and `its 35, for tmrw` otherwise.
 

@@ -275,7 +275,7 @@ func (s *Store) SkipSellTaskBuyer(ctx context.Context, id int64, peer, note stri
 // status tells you to send it back, and parks the buyer.
 func (s *Store) RefundSellTaskBuyer(ctx context.Context, id int64, peer, amount, note string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET refund=?,note=?,
- state=CASE WHEN state IN ('queued','negotiating','agreed') THEN 'parked' ELSE state END
+ state=CASE WHEN state IN ('queued','negotiating','agreed','timed_out') THEN 'parked' ELSE state END
  WHERE task_id=? AND peer=?`, amount, note, id, peer)
 	return err
 }
@@ -368,6 +368,31 @@ func (s *Store) ReviveSellTaskBuyer(ctx context.Context, id int64, peer string) 
 	}
 	c, err := r.RowsAffected()
 	return c == 1, err
+}
+
+// ResumeLatePayer puts a buyer whose payment turn ran out back in the pay
+// queue at the price they agreed, because they then sent a payment
+// screenshot or said they paid. They may have timed out or, after a late
+// "qr?", be haggling again. It reports false when the buyer is in neither
+// state, never agreed a price, the task isn't active, or a payment for the
+// meal was already claimed.
+func (s *Store) ResumeLatePayer(ctx context.Context, id int64, peer string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET state='agreed',note=CASE WHEN refund='' THEN '' ELSE note END
+ WHERE task_id=? AND peer=? AND state IN ('timed_out','negotiating') AND agreed<>'' AND `+activeTask+`
+ AND NOT EXISTS(SELECT 1 FROM qr_deliveries WHERE task_id=? AND state IN ('sending','sent'))`, id, peer, id, id)
+	if err != nil {
+		return false, err
+	}
+	c, err := r.RowsAffected()
+	return c == 1, err
+}
+
+// NoteTimedOutBuyer sets why a buyer whose turn ran out needs you. It
+// leaves the row alone once anything moved it on, such as a late payment
+// that put them back in the pay queue.
+func (s *Store) NoteTimedOutBuyer(ctx context.Context, id int64, peer, note string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET note=? WHERE task_id=? AND peer=? AND state='timed_out'`, note, id, peer)
+	return err
 }
 
 // LateBuyer is a task a buyer timed out of.
