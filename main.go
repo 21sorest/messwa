@@ -507,7 +507,7 @@ func registerWebPushChannel(ctx context.Context, cfg *config.Config, st *store.S
 	}
 	sender.SetLogger(log)
 	if webpush.VAPIDDiffersFromStore(ctx, cfg.Push, st) {
-		log.Warn("configured [push] VAPID keys differ from stored keys; using configured keys, existing devices must turn push on again")
+		log.Warn("configured [push] VAPID keys differ from the pair stored in the database; using the configured keys. Browsers subscribed with the old key sign up again when they open settings")
 	}
 	manager.extraChannels = append(manager.extraChannels, webPushChannelFactory(manager, sender))
 }

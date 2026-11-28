@@ -581,3 +581,57 @@ func TestWebPushChannelRecapTextSender(t *testing.T) {
 		t.Fatalf("dispatcher recap = %+v", sender.messages())
 	}
 }
+
+// A push that reached no device (every subscription was gone and got pruned)
+// is recorded offline, not sent, so it retries once the user subscribes again.
+func TestWebPushDispatcherAllDevicesGoneRecordsOffline(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	cfg := config.Default()
+	sender := &fakePushSender{subs: map[int64]int{1: 1}, sendErr: webpush.ErrNoDevices}
+	now := istTime(t, 13, 0, 0)
+	items := []Item{{ID: "ref-gone", Kind: "refund", Title: "Refund due", Detail: "Send ₹30 back.", Meal: "lunch"}}
+
+	d := NewDispatcher(DispatcherConfig{
+		UserID:      1,
+		Store:       st,
+		Config:      func() *config.Config { return cfg },
+		Source:      func(context.Context) ([]Item, error) { return items, nil },
+		Now:         func() time.Time { return now },
+		BatchWindow: NoBatch,
+	})
+	d.Register(NewWebPushChannel(sender, func(context.Context) int { return 1 }))
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deliv, err := st.AlertDeliveries(ctx, 1, ChannelWebPush)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deliv["ref-gone"].Status != store.AlertOffline {
+		t.Fatalf("status = %+v, want offline", deliv["ref-gone"])
+	}
+	if sends, err := st.CountAlertSendsSince(ctx, 1, ChannelWebPush, now.Add(-time.Hour)); err != nil || sends != 0 {
+		t.Fatalf("alert_sends = %d, err=%v; want 0", sends, err)
+	}
+
+	sender.mu.Lock()
+	sender.sendErr = nil
+	sender.mu.Unlock()
+	d.ChannelOnline(ChannelWebPush)
+	now = now.Add(5 * time.Second)
+	if err := d.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := sender.messages(); len(got) != 1 || got[0].msg.ID != "ref-gone" {
+		t.Fatalf("after resubscribe sent = %+v, want ref-gone", got)
+	}
+}
+
+func TestWebPushSendTextNoDevicesIsUnavailable(t *testing.T) {
+	sender := &fakePushSender{subs: map[int64]int{1: 1}, sendErr: webpush.ErrNoDevices}
+	ch := NewWebPushChannel(sender, nil)
+	if err := ch.SendText(context.Background(), 1, "This week: 3 sales."); !errors.Is(err, ErrChannelUnavailable) {
+		t.Fatalf("SendText err = %v, want ErrChannelUnavailable", err)
+	}
+}

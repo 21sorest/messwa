@@ -224,17 +224,24 @@ func (s *Sender) CountSubscriptions(ctx context.Context, userID int64) (int, err
 	return s.st.CountPushSubscriptions(ctx, userID)
 }
 
+// ErrNoDevices means no device got the push: the user has none left, or
+// every one was gone (404/410) and has been pruned.
+var ErrNoDevices = errors.New("webpush: no devices got the push")
+
 // Send encrypts and sends msg to every subscription of userID.
-// Dead subscriptions (404/410) are pruned and do not count as errors.
-// If at least one device receives the push, remaining per-device failures are
-// logged and Send returns nil so callers do not retry and duplicate on devices
-// that already got it.
+// Dead subscriptions (404/410) are pruned. If at least one device receives
+// the push, remaining per-device failures are logged and Send returns nil so
+// callers do not retry and duplicate on devices that already got it. If none
+// did and nothing else failed, Send returns ErrNoDevices.
 func (s *Sender) Send(ctx context.Context, userID int64, msg Message) error {
 	res, err := s.SendToUser(ctx, userID, msg)
 	if err != nil && res.Sent > 0 {
 		s.logger().Warn("web push partial delivery failure",
 			"user", userID, "sent", res.Sent, "failed", res.Failed, "pruned", res.Pruned, "err", err)
 		return nil
+	}
+	if err == nil && res.Sent == 0 {
+		return ErrNoDevices
 	}
 	return err
 }

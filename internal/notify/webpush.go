@@ -116,7 +116,7 @@ func (c *WebPushChannel) Send(ctx context.Context, batch Batch) error {
 		errs      []error
 	)
 	for _, p := range planned {
-		if err := c.sender.Send(ctx, batch.UserID, p.msg); err != nil {
+		if err := noDevices(c.sender.Send(ctx, batch.UserID, p.msg)); err != nil {
 			failedIDs = append(failedIDs, p.ids...)
 			errs = append(errs, err)
 			continue
@@ -153,14 +153,14 @@ func (c *WebPushChannel) SendText(ctx context.Context, userID int64, text string
 	if n == 0 {
 		return fmt.Errorf("%w: no push devices", ErrChannelUnavailable)
 	}
-	return c.sender.Send(ctx, userID, webpush.Message{
+	return noDevices(c.sender.Send(ctx, userID, webpush.Message{
 		Title: "messwa",
 		Body:  body,
 		Tag:   "messwa-recap",
 		URL:   "./",
 		Badge: c.currentBadge(ctx),
 		ID:    "messwa-recap",
-	})
+	}))
 }
 
 func (c *WebPushChannel) currentBadge(ctx context.Context) int {
@@ -203,6 +203,16 @@ func pushEntryBody(e formattedEntry) string {
 	default:
 		return detail
 	}
+}
+
+// noDevices marks a push that reached no device as the channel being
+// unavailable, so the dispatcher records it offline and retries it once a
+// browser subscribes again instead of counting it as sent.
+func noDevices(err error) error {
+	if errors.Is(err, webpush.ErrNoDevices) {
+		return fmt.Errorf("%w: %w", ErrChannelUnavailable, err)
+	}
+	return err
 }
 
 func pushItemURL(id string) string {

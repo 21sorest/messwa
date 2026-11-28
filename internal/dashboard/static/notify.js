@@ -210,6 +210,9 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
 
   card.append(head, top, kindsH, kinds, quietH, quiet, note);
   host.append(card);
+  // Nothing works until settings and push state have loaded; draw() turns
+  // the controls on.
+  for (const c of [waTg, pushTg, quietTg, fromIn, toIn, ...kindBtns]) c.disabled = true;
 
   // ---------- state ----------
   let S = null;       // last /api/settings
@@ -249,7 +252,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
 
     waRow.hidden = !has('whatsapp');
     waTg.setAttribute('aria-checked', String(waOn));
-    waTg.disabled = busy;
+    waTg.disabled = busy || !S;
 
     pushTg.setAttribute('aria-checked', String(push === 'on'));
     pushTg.disabled = busy || !pushReady || push === 'blocked' || push === 'unsupported' || push === 'install';
@@ -269,16 +272,16 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     for (const b of kindBtns) {
       const on = !Array.isArray(kindsOn) || kindsOn.includes(b.dataset.kind);
       b.setAttribute('aria-pressed', String(on));
-      b.disabled = busy;
+      b.disabled = busy || !S;
     }
 
     const showQuiet = has('quietFrom') && has('quietTo');
     quietH.hidden = quiet.hidden = !showQuiet;
     const q = quietOn();
     quietTg.setAttribute('aria-checked', String(q));
-    quietTg.disabled = busy;
+    quietTg.disabled = busy || !S;
     quiet.classList.toggle('off', !q);
-    fromIn.disabled = toIn.disabled = !q || busy;
+    fromIn.disabled = toIn.disabled = !q || busy || !S;
     const from = q ? val('quietFrom') : lastQuiet[0];
     const to = q ? val('quietTo') : lastQuiet[1];
     if (document.activeElement !== fromIn) fromIn.value = from;
@@ -465,8 +468,14 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
         buzz();
         say('Sent. It should show up in a few seconds.');
       } else {
-        // Every device was gone or failed. Show the switch as it really is.
+        // Every device was gone or failed. A gone one was pruned; drop it
+        // here too so the switch reads Off and turning it on gets a new one.
         say('No device got it. Turn this device off and on again.', true);
+        if (r && r.pruned > 0) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          const sub = reg && await reg.pushManager.getSubscription();
+          if (sub) await sub.unsubscribe().catch(() => {});
+        }
         await loadPush();
       }
     } catch (e) { say(e.message, true); }

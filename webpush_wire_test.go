@@ -160,7 +160,7 @@ func TestRegisterWebPushChannelWarnsOnVAPIDMismatch(t *testing.T) {
 	if len(m2.extraChannels) != 1 {
 		t.Fatalf("mismatched keys extraChannels = %d, want 1", len(m2.extraChannels))
 	}
-	if !strings.Contains(warnBuf.String(), "turn push on again") {
+	if !strings.Contains(warnBuf.String(), "differ from the pair stored") {
 		t.Fatalf("expected VAPID mismatch warning, got %q", warnBuf.String())
 	}
 }

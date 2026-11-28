@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -629,5 +630,32 @@ func TestVAPIDDiffersFromStore(t *testing.T) {
 	// Different keys -> mismatch.
 	if !VAPIDDiffersFromStore(ctx, config.Push{VAPIDPublic: pub2, VAPIDPrivate: priv2}, st) {
 		t.Fatal("expected true when configured keys differ from stored keys")
+	}
+}
+
+func TestSendAllGoneReturnsErrNoDevices(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer ts.Close()
+	s, err := New(ctx, config.Push{Subject: "mailto:alerts@messwa.example"}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk := newBrowserKeys(t)
+	if err := st.UpsertPushSubscription(ctx, store.PushSubscription{UserID: 1, Endpoint: ts.URL + "/gone", P256dh: bk.p256dh, Auth: bk.auth64}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send(ctx, 1, Message{Title: "Refund due"}); !errors.Is(err, ErrNoDevices) {
+		t.Fatalf("all gone: err = %v, want ErrNoDevices", err)
+	}
+	if n, _ := st.CountPushSubscriptions(ctx, 1); n != 0 {
+		t.Fatalf("subscriptions after 410 = %d, want 0", n)
+	}
+	// Nothing left at all is the same answer.
+	if err := s.Send(ctx, 1, Message{Title: "Refund due"}); !errors.Is(err, ErrNoDevices) {
+		t.Fatalf("none left: err = %v, want ErrNoDevices", err)
 	}
 }
