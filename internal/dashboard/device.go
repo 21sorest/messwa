@@ -11,8 +11,8 @@ import (
 )
 
 // AccountHandler selects the private server after authenticating the session.
-func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *accounts.Accounts, lookup func(context.Context, int64) (*mcpserver.Server, error)) http.Handler {
-	fallback := Handler(cfg, root, hub, acc)
+func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *accounts.Accounts, lookup func(context.Context, int64) (*mcpserver.Server, error), readsScreenshots bool) http.Handler {
+	fallback := Handler(cfg, root, hub, acc, readsScreenshots)
 	usage := headers(requireRole(accounts.Admin, newUsage(cfg, root, acc, lookup)))
 	live := headers(requireRole(accounts.Admin, newLive(root, acc, lookup)))
 	liveStream := requireRole(accounts.Admin, liveEvents(hub, acc))
@@ -46,7 +46,7 @@ func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *a
 		mu.Lock()
 		h := handlers[u.ID]
 		if h == nil {
-			h = Handler(srv.Config(), srv, hub, acc)
+			h = Handler(srv.Config(), srv, hub, acc, readsScreenshots)
 			handlers[u.ID] = h
 		}
 		mu.Unlock()

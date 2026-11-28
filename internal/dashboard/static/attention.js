@@ -1,19 +1,13 @@
 'use strict';
 
 // The "needs you" banner: problems the seller has to act on, from
-// /api/attention. On the home page it's the Alerts widget (#attnHost); on
-// the sales page it sits under the header. It stays hidden while there are
-// none, and says how many there are with an "attention" event on document.
-// Alerts come from the server as Web Push (sw.js); the bell links to the
-// Notifications card on the settings page while this device has none.
-
-// attnHashID is the item a push opened, from a "#attn-<id>" link.
-function attnHashID(hash) {
-  const m = /^#attn-(.+)$/.exec(hash || '');
-  if (!m) return null;
-  try { return decodeURIComponent(m[1]); } catch { return null; }
-}
-if (typeof module !== 'undefined') module.exports = { attnHashID };
+// /api/attention. On the home page home.js draws them as cards instead
+// (homeAttention); elsewhere the banner sits under the page head. It stays
+// hidden while there are none, and says how many there are with an
+// "attention" event on document, and badge.js shows the count on the tab
+// and app icon. Alerts reach you as Web Push (sw.js), which opens Home at
+// #attn-<id>; the bell links to the Notifications card on the settings page
+// while this device doesn't get them.
 
 // Each kind's tag and colour. Red needs money or a fix now; egg needs a look.
 const ATTN_KIND = {
@@ -42,9 +36,9 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   const line = el('span', 'attn-line');
   line.setAttribute('role', 'status');
   text.append(line);
-  const bell = el('a', 'attn-bell', 'ALERT ME');
+  const bell = el('a', 'attn-bell');
   bell.href = 'settings.html#notify';
-  bell.title = 'Get alerts on this device when the dashboard is closed';
+  bell.title = 'Get alerts on this device, even with the dashboard closed';
   bell.hidden = true;
   head.append(mark, text, bell);
   const list = el('div', 'attn-list');
@@ -55,12 +49,23 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   box.append(head, list, more, note);
   const host = document.getElementById('attnHost');
   if (host) host.append(box);
-  else document.querySelector('.top').after(box);
+  else {
+    const pageHead = document.querySelector('.app .page-head');
+    // After the page's heading, so screen readers meet the title first.
+    const heading = pageHead || document.querySelector('.app > h1');
+    if (heading) heading.after(box); else document.querySelector('.app')?.prepend(box);
+  }
+
+  // Home hides the banner and draws cards, so its errors and the alert
+  // opt-in show under them.
+  const home = document.getElementById('home');
+  if (home) home.append(note, bell);
 
   let open = false; // the folded rows are showing
   more.onclick = () => { open = !open; draw(); };
 
-  // The bell shows only where push works and this device isn't subscribed.
+  // The bell shows only where push works and this device isn't getting it.
+  bell.textContent = home ? 'Alert me on this device' : 'ALERT ME';
   (async () => {
     if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return;
     try {
@@ -83,7 +88,10 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     const v = await r.json();
     if (openSaleBuyer(v, buyer)) return;
     if (v.state === 'active') {
-      if (!N) await loadNudge(true);
+      // The ledger may be missing or stale (Buy never refreshes it), so
+      // fetch it again when the sale isn't in it.
+      if (openTaskMenu(v)) return;
+      await loadNudge(true);
       if (openTaskMenu(v)) return;
     }
     throw new Error(v.state === 'active' ? 'Nobody has answered this sale yet.' : 'Nobody answered this sale before it ended.');
@@ -127,11 +135,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
       done.title = 'Hide this until it changes';
       done.onclick = async () => {
         done.disabled = true;
-        try {
-          await send('POST', 'api/attention', { id: item.id });
-          items = items.filter((x) => x.id !== item.id);
-          draw();
-        } catch (err) { note.textContent = err.message; done.disabled = false; }
+        try { await resolve(item.id); } catch (err) { note.textContent = err.message; done.disabled = false; }
       };
       acts.append(done);
     }
@@ -139,11 +143,27 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     return r;
   }
 
+  // resolvedAt keeps when each item was marked done, so a refresh that
+  // was already on its way doesn't bring it back.
+  const resolvedAt = new Map();
+  async function resolve(id) {
+    await send('POST', 'api/attention', { id });
+    resolvedAt.set(id, Date.now());
+    items = items.filter((x) => x.id !== id);
+    draw();
+  }
+
   let items = [];
   function draw() {
-    box.hidden = !items.length;
     document.dispatchEvent(new CustomEvent('attention', { detail: items.length }));
     if (typeof markAttention === 'function') markAttention(items.length);
+    // Home draws each item as its own card (home.js).
+    if (typeof homeAttention === 'function') {
+      box.hidden = true;
+      homeAttention(items, { when, resolve, refresh, openSale });
+      return;
+    }
+    box.hidden = !items.length;
     if (!items.length) return;
     box.classList.toggle('red', items.some((x) => (ATTN_KIND[x.kind] || [])[1] === 'red'));
     line.textContent = items.length === 1 ? '1 THING NEEDS YOU' : `${items.length} THINGS NEED YOU`;
@@ -155,38 +175,20 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   }
 
   let busy = false;
-  let saleTries = 0; // waits for the board before opening a sale from the hash
   async function refresh() {
     if (busy) return;
     busy = true;
     try {
+      const asked = Date.now();
       const r = await fetch('api/attention', { cache: 'no-store' });
       if (r.status === 401 || r.status === 403) { items = []; draw(); return; }
       if (!r.ok) throw new Error('Couldn\'t refresh this list.');
-      items = await r.json();
+      items = (await r.json()).filter((x) => !(resolvedAt.get(x.id) >= asked));
+      for (const [id, at] of resolvedAt) if (at < asked) resolvedAt.delete(id);
       note.textContent = '';
       keepScroll(draw);
-      // A tapped push lands on "#attn-<id>": go where that item's button goes.
-      const pushed = attnHashID(location.hash);
-      if (pushed !== null) {
-        history.replaceState(null, '', location.pathname + location.search);
-        const item = items.find((x) => x.id === pushed);
-        if (item) {
-          const to = target(item);
-          if (item.task && typeof openSaleBuyer === 'function') location.hash = to.slice(to.indexOf('#'));
-          else location.href = to;
-          return;
-        }
-      }
       const m = /^#attention-sale=(\d+)(?:&buyer=([^&]*))?$/.exec(location.hash);
-      // A tapped push can land before the board has loaded. Check again
-      // shortly instead of waiting for the next refresh.
-      if (m && typeof openSaleBuyer === 'function' && !(typeof D !== 'undefined' && D) && saleTries < 40) {
-        saleTries++;
-        setTimeout(refresh, 250);
-      }
       if (m && typeof openSaleBuyer === 'function' && typeof D !== 'undefined' && D) {
-        saleTries = 0;
         history.replaceState(null, '', location.pathname + location.search);
         // Its own catch, so a sale with nothing to open doesn't read as a
         // failed refresh.

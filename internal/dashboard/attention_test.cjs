@@ -1,2 +1,0 @@
-const {test}=require('node:test');const assert=require('node:assert/strict');const {attnHashID}=require('./static/attention.js');
-test('a push link names the item it opens',()=>{assert.equal(attnHashID('#attn-refund-12'),'refund-12');assert.equal(attnHashID('#attn-meal%7C2026-11-26'),'meal|2026-11-26');assert.equal(attnHashID('#attention-sale=4'),null);assert.equal(attnHashID(''),null);assert.equal(attnHashID('#attn-%E0%A4'),null);});

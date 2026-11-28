@@ -467,7 +467,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	ms.AccountServer = manager.server
 	go reloadSettings(ctx, log, ms)
 	if dashLn != nil {
-		go serve(ctx, log, dashLn, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server))
+		go serve(ctx, log, dashLn, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server, screenshotReader() != nil))
 		log.Info("serving dashboard", "url", "http://"+cfg.Dash.Listen+"/")
 	}
 	// Tokenless requests act as the owner, as before accounts, but only on
@@ -579,7 +579,7 @@ func dashboardCmd(ctx context.Context, cfg *config.Config, log *slog.Logger, arg
 	hub := dashboard.NewHub()
 	manager := &deviceAccounts{ctx: ctx, cfg: cfg, log: log, st: st, acc: acc, hub: hub, users: map[int64]*deviceAccount{}, readOnly: true, clock: ms.Now}
 	defer manager.close()
-	return serve(ctx, log, ln, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server))
+	return serve(ctx, log, ln, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server, screenshotReader() != nil))
 }
 
 // openAccounts opens the account service and moves MESS_API_KEY onto the

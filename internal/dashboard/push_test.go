@@ -527,7 +527,7 @@ func TestPushMultiAccountSharedVAPIDAndBrowser(t *testing.T) {
 	servers := map[int64]*mcpserver.Server{}
 	lookup := func(_ context.Context, id int64) (*mcpserver.Server, error) { return servers[id], nil }
 	d := &testDash{acc: acc}
-	d.Server = httptest.NewServer(AccountHandler(cfg, rootSrv, NewHub(), acc, lookup))
+	d.Server = httptest.NewServer(AccountHandler(cfg, rootSrv, NewHub(), acc, lookup, false))
 	defer d.Close()
 
 	admin := d.as(t, accounts.Admin)

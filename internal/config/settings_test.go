@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,61 @@ func TestApplySavedSkipsStaleKeys(t *testing.T) {
 	}
 	if !c.File().Sell.ShowPrice {
 		t.Fatal("File() should be config.toml's values")
+	}
+}
+
+func TestApplySavedKeepsCoupledKeys(t *testing.T) {
+	c := Default()
+	c.Groups = []string{"a@g.us", "b@g.us"}
+	c.Sell.GroupCount = 2
+	skipped := c.ApplySaved(Settings{
+		"sell.groups":      raw([]string{"a@g.us"}),
+		"sell.group_count": raw(0),
+	})
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v, want empty", skipped)
+	}
+	if !slices.Equal(c.Sell.Groups, []string{"a@g.us"}) || c.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c.Sell)
+	}
+	if c.File().Sell.GroupCount != 2 || len(c.File().Sell.Groups) != 0 {
+		t.Fatalf("file sell = %+v", c.File().Sell)
+	}
+
+	// An unknown key is skipped without breaking coupled known keys.
+	c2 := Default()
+	c2.Groups = []string{"a@g.us", "b@g.us"}
+	c2.Sell.GroupCount = 2
+	skipped = c2.ApplySaved(Settings{
+		"sell.groups":      raw([]string{"a@g.us"}),
+		"sell.group_count": raw(0),
+		"old.key":          raw(1),
+	})
+	if len(skipped) != 1 || skipped["old.key"] == nil {
+		t.Fatalf("skipped = %v, want only old.key", skipped)
+	}
+	if !slices.Equal(c2.Sell.Groups, []string{"a@g.us"}) || c2.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c2.Sell)
+	}
+}
+
+func TestApplySavedKeepsCoupledKeysWithStaleKnownKey(t *testing.T) {
+	c := Default()
+	c.Groups = []string{"a@g.us", "b@g.us"}
+	c.Sell.GroupCount = 2
+	skipped := c.ApplySaved(Settings{
+		"sell.groups":      raw([]string{"a@g.us"}),
+		"sell.group_count": raw(0),
+		"sell.post_gap":    raw(1), // too short; forces fallback
+	})
+	if len(skipped) != 1 || skipped["sell.post_gap"] == nil {
+		t.Fatalf("skipped = %v, want only sell.post_gap", skipped)
+	}
+	if !slices.Equal(c.Sell.Groups, []string{"a@g.us"}) || c.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c.Sell)
+	}
+	if c.File().Sell.GroupCount != 2 || len(c.File().Sell.Groups) != 0 {
+		t.Fatalf("file sell = %+v", c.File().Sell)
 	}
 }
 
@@ -239,5 +295,27 @@ func TestApplySavedQuietHoursRoundTrip(t *testing.T) {
 	})
 	if len(skipped3) != 0 || c3.Alerts.QuietStart != "23:00" || c3.Alerts.QuietEnd != "07:00" {
 		t.Fatalf("enable quiet hours on restart: skipped=%v alerts=%+v", skipped3, c3.Alerts)
+	}
+}
+
+func TestApplySavedKeepsBothCoupledPairsWithStaleKey(t *testing.T) {
+	c := Default()
+	c.Groups = []string{"a@g.us", "b@g.us"}
+	c.Sell.GroupCount = 2
+	skipped := c.ApplySaved(Settings{
+		"sell.groups":        raw([]string{"a@g.us"}),
+		"sell.group_count":   raw(0),
+		"alerts.quiet_start": raw(""),
+		"alerts.quiet_end":   raw(""),
+		"sell.post_gap":      raw(1), // too short; forces fallback path
+	})
+	if len(skipped) != 1 || skipped["sell.post_gap"] == nil {
+		t.Fatalf("skipped = %v, want only sell.post_gap", skipped)
+	}
+	if !slices.Equal(c.Sell.Groups, []string{"a@g.us"}) || c.Sell.GroupCount != 0 {
+		t.Fatalf("sell = %+v", c.Sell)
+	}
+	if c.Alerts.QuietStart != "" || c.Alerts.QuietEnd != "" {
+		t.Fatalf("alerts = %+v, want empty quiet hours", c.Alerts)
 	}
 }
