@@ -528,7 +528,7 @@ func TestSellTaskTurnsAndExpiry(t *testing.T) {
 		f.conn.emit(f.reply(buyerA, "interested"))
 		f.conn.emit(f.reply(buyerB, "me"))
 		synctest.Wait()
-		// A passes, B lets the two minutes run out.
+		// A passes, B lets their turn run out.
 		time.Sleep(time.Second)
 		f.conn.emit(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: buyerA}, ID: "pass", Timestamp: time.Now()},
 			Message: &waE2E.Message{Conversation: proto.String("not interested")}})
@@ -536,7 +536,7 @@ func TestSellTaskTurnsAndExpiry(t *testing.T) {
 		if got := sentTo(f.conn.messages(), buyerB); len(got) != 3 || got[0].text != "ok 1" {
 			t.Fatalf("B's turn didn't start: %+v", got)
 		}
-		time.Sleep(3 * time.Minute)
+		time.Sleep(payTurn + time.Minute)
 		synctest.Wait()
 		buyers, _ := f.st.SellTaskBuyers(ctx, id)
 		if len(buyers) != 2 || buyers[0].State != store.BuyerPassed || buyers[1].State != store.BuyerTimedOut {
