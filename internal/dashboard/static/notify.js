@@ -396,7 +396,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
           await sub.unsubscribe().catch(() => {});
           sub = null;
           if (Notification.permission === 'granted') {
-            const reg = await navigator.serviceWorker.getRegistration();
+            const reg = await ownRegistration();
             const fresh = await within(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(key) }), 15000, '');
             const r = await send('POST', 'api/push', fresh.toJSON());
             devices = r.devices || devices;
@@ -418,7 +418,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
       busy = true;
       draw();
       try {
-        const reg = await navigator.serviceWorker.getRegistration();
+        const reg = await ownRegistration();
         const sub = reg && await reg.pushManager.getSubscription();
         if (sub) {
           const r = await send('DELETE', 'api/push', { endpoint: sub.endpoint });
@@ -477,7 +477,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
         // here too so the switch reads Off and turning it on gets a new one.
         say('No device got it. Turn this device off and on again.', true);
         if (r && r.pruned > 0) {
-          const reg = await navigator.serviceWorker.getRegistration();
+          const reg = await ownRegistration();
           const sub = reg && await reg.pushManager.getSubscription();
           if (sub) {
             await send('DELETE', 'api/push', { endpoint: sub.endpoint }).catch(() => {});

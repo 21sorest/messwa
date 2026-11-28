@@ -678,6 +678,26 @@ function saveSettings(fn) {
   return run;
 }
 
+// isOwnRegistration says whether reg is this dashboard's service worker:
+// its scope is the dashboard's own (base is the page's base URL) and its
+// worker runs our sw.js. getRegistration alone can return another app's
+// worker on the same site, one scoped to / when the dashboard lives under
+// a path, and that app's push subscription must never be touched here.
+// ISOWN-START
+function isOwnRegistration(reg, base) {
+  if (!reg) return false;
+  const w = reg.active || reg.waiting;
+  return reg.scope === new URL('./', base).href && !!w && w.scriptURL === new URL('sw.js', base).href;
+}
+// ISOWN-END
+
+// ownRegistration is this dashboard's registration, or null.
+async function ownRegistration() {
+  if (!('serviceWorker' in navigator)) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return isOwnRegistration(reg, document.baseURI) ? reg : null;
+}
+
 // checkPush makes sure this browser only gets push alerts for the account
 // signed in here. If the browser has a subscription, the server is asked
 // whether it belongs to this user; if it belonged to someone else the
@@ -690,7 +710,7 @@ let pushCheck = null;
 function checkPush(force) {
   if (!pushCheck || force) pushCheck = (async () => {
     if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return { sub: null, mine: null };
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await ownRegistration();
     const sub = reg && await reg.pushManager.getSubscription();
     if (!sub) return { sub: null, mine: null };
     let mine = null;
@@ -731,7 +751,7 @@ if (typeof document !== 'undefined' && !/\/(login|signup)\.html$/.test(location.
 async function signOut() {
   const dropPush = (async () => {
     if (!('serviceWorker' in navigator)) return;
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await ownRegistration();
     const sub = reg && await reg.pushManager.getSubscription();
     if (!sub) return;
     // Unsubscribe here first: that alone stops the alerts. Telling the
