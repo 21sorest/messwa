@@ -63,22 +63,22 @@ function liveBuyer(b, v) {
 }
 
 // liveRows splits a sale's buyers into the rows to show, most urgent first
-// and then whoever spoke last, and the finished ones folded at the bottom.
+// and then in the order they arrived, and the finished ones folded at the
+// bottom. Only a change of rank moves a row, so a row you are reading (or
+// about to tap Sold on) doesn't jump when another buyer speaks.
 function liveRows(v) {
-  const lastAt = (b) => Math.max(b.joined || 0, ...(b.events || []).map((e) => e.at || 0));
-  const rows = (v.buyers || []).map((b) => ({ b, l: liveBuyer(b, v), at: lastAt(b) }));
-  rows.sort((x, y) => x.l.rank - y.l.rank || y.at - x.at);
+  const rows = (v.buyers || []).map((b) => ({ b, l: liveBuyer(b, v) }));
+  rows.sort((x, y) => x.l.rank - y.l.rank || (x.b.joined || 0) - (y.b.joined || 0) || (x.b.key < y.b.key ? -1 : x.b.key > y.b.key ? 1 : 0));
   return { active: rows.filter((r) => r.l.tone !== 'gone'), done: rows.filter((r) => r.l.tone === 'gone') };
 }
 
 // liveSales are the running sales Home shows: your meals, then extras sold
-// on their own, then friends'. Within each, a sale with a buyer who needs
-// you goes first.
+// on their own, then friends', each soonest to end first. The order never
+// depends on buyers, so cards stay put while you use them.
 function liveSales(D) {
   const list = ((D && D.sales) || []).filter((v) => v.state === 'active');
   const group = (v) => (v.for_friend ? 2 : v.extra ? 1 : 0);
-  const needs = (v) => (liveRows(v).active.some((r) => r.l.tone === 'need') ? 0 : 1);
-  return list.slice().sort((a, b) => group(a) - group(b) || needs(a) - needs(b) || (a.ends || 0) - (b.ends || 0) || a.id - b.id);
+  return list.slice().sort((a, b) => group(a) - group(b) || (a.ends || 0) - (b.ends || 0) || a.id - b.id);
 }
 
 // liveTitle is a sale's card title and the tag beside it.
@@ -97,7 +97,8 @@ function liveVerdict(sales) {
   const word = (v) => (v.extra ? `${liveMeal(v)} ${v.extra.toLowerCase()}` : liveMeal(v));
   if (sales.length === 1) return `Selling ${word(sales[0])}`;
   const same = sales.every((v) => word(v) === word(sales[0]));
-  return same ? `Selling ${sales.length} ${word(sales[0])}s` : `Selling ${sales.length} meals`;
+  const plural = (w) => (w.endsWith('s') ? w : /(ch|sh|x)$/.test(w) ? w + 'es' : w + 's');
+  return same ? `Selling ${sales.length} ${plural(word(sales[0]))}` : `Selling ${sales.length} meals`;
 }
 
 // liveSub is the line under that verdict: whose meals they are and how many
@@ -127,12 +128,13 @@ function liveTrack(v, rows) {
   lo = Math.max(0, Math.floor((lo - pad) / 5) * 5);
   hi = Math.ceil((hi + pad) / 5) * 5;
   const at = (p) => ((p - lo) / (hi - lo)) * 100;
-  // Pins closer than 7% apart stack upward so neither hides the other.
+  // Pins closer than 7% apart lift one step so neither hides the other.
+  // One step is all the track has room for; a third close pin shares it.
   const pins = rows.filter((r) => r.l.pin > 0).map((r) => ({ key: r.b.key, tone: r.l.tone, at: at(r.l.pin), lift: 0 }))
     .sort((a, b) => a.at - b.at);
   for (let i = 1; i < pins.length; i++) {
     const near = pins.slice(0, i).filter((p) => pins[i].at - p.at < 7);
-    while (near.some((p) => p.lift === pins[i].lift)) pins[i].lift++;
+    if (near.some((p) => p.lift === 0)) pins[i].lift = 1;
   }
   return { lo, hi, min: at(v.min), max: at(v.max), pins };
 }
@@ -267,7 +269,11 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
 
     const { active, done } = liveRows(v);
     drawTrack(c.querySelector('.live-track'), v, active);
-    drawRows(c.querySelector('.live-buyers'), v, active);
+    // One map over both lists, so a buyer who moves between them keeps
+    // their row, open state, chat and all.
+    const lists = c.querySelectorAll('.live-buyers');
+    const have = new Map([...lists].flatMap((l) => [...l.children]).map((li) => [li.dataset.key, li]));
+    drawRows(lists[0], v, active, have);
     c.querySelector('.live-empty').hidden = active.length > 0;
     const btn = c.querySelector('.live-done');
     btn.hidden = !done.length;
@@ -276,7 +282,8 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     btn.textContent = shown ? 'Hide finished buyers' : done.length === 1 ? '1 more passed or dropped' : `${done.length} more passed or dropped`;
     const dl = c.querySelector('.live-buyers.done');
     dl.hidden = !shown || !done.length;
-    drawRows(dl, v, shown ? done : []);
+    drawRows(dl, v, shown ? done : [], have);
+    for (const li of have.values()) li.remove();
   }
 
   function drawTrack(track, v, rows) {
@@ -302,8 +309,7 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     track.replaceChildren(...kids);
   }
 
-  function drawRows(list, v, rows) {
-    const have = new Map([...list.children].map((li) => [li.dataset.key, li]));
+  function drawRows(list, v, rows, have) {
     let at = list.firstChild;
     for (const r of rows) {
       let li = have.get(r.b.key);
@@ -313,7 +319,6 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
       if (at === li) at = li.nextSibling;
       else list.insertBefore(li, at);
     }
-    for (const li of have.values()) li.remove();
   }
 
   function rowShell(v, key) {
@@ -333,7 +338,8 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     const inner = el('div', 'live-inner');
     const steps = el('div', 'live-steps');
     const chat = el('div', 'live-chat');
-    chat.setAttribute('aria-live', 'polite');
+    chat.setAttribute('role', 'log');
+    chat.setAttribute('aria-label', 'Chat');
     const acts = el('div', 'live-acts');
     inner.append(steps, chat, acts);
     const wrap = el('div');
@@ -342,20 +348,25 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     li.append(row, more);
     row.addEventListener('click', () => {
       if (open.has(k)) open.delete(k); else open.add(k);
-      li.classList.toggle('open', open.has(k));
-      row.setAttribute('aria-expanded', String(open.has(k)));
-      more.inert = !open.has(k);
+      syncOpen(li, k);
       if (open.has(k)) loadChat(li, true);
     });
-    more.inert = true;
-    row.setAttribute('aria-expanded', 'false');
+    syncOpen(li, k);
     return li;
+  }
+
+  function syncOpen(li, k) {
+    const on = open.has(k);
+    li.classList.toggle('open', on);
+    li.querySelector('.live-row').setAttribute('aria-expanded', String(on));
+    li.querySelector('.live-more').inert = !on;
   }
 
   function fillRow(li, v, r) {
     const { b, l } = r;
     const k = `${v.id}:${b.key}`;
-    li.className = `live-buyer t-${l.tone}${open.has(k) ? ' open' : ''}`;
+    li.className = `live-buyer t-${l.tone}`;
+    syncOpen(li, k);
     li._sale = v;
     li._buyer = b;
     const name = b.name || (b.phone ? '+' + digits(b.phone) : 'Buyer');
@@ -425,51 +436,68 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
 
   // loadChat fetches the conversation for an open row: at once when it
   // opens, then at most every 10s while it stays open and Home redraws.
+  // chats keeps the last messages per buyer; the box remembers which it
+  // shows, so a fresh box draws them before any fetch.
   async function loadChat(li, now) {
     const v = li._sale, b = li._buyer;
     const k = `${v.id}:${b.key}`;
-    const st = chats.get(k) || { at: 0, sig: '', busy: false };
+    const st = chats.get(k) || { at: 0, msgs: null, busy: false };
     chats.set(k, st);
     const box = li.querySelector('.live-chat');
+    const url = `api/sale-conversation?id=${encodeURIComponent(v.id)}&buyer=${encodeURIComponent(b.key)}`;
+    if (st.msgs && !box._ids) showChat(box, st.msgs, b, url);
     if (st.busy || (!now && Date.now() - st.at < 10000)) return;
     st.busy = true;
     st.at = Date.now();
-    if (!st.sig) box.replaceChildren(el('p', 'live-chat-note', 'Loading the chat…'));
-    const url = `api/sale-conversation?id=${encodeURIComponent(v.id)}&buyer=${encodeURIComponent(b.key)}`;
+    if (!box._ids) box.replaceChildren(el('p', 'live-chat-note', 'Loading the chat…'));
     try {
       const r = await fetch(url, { cache: 'no-store' });
       if (!r.ok) throw new Error();
-      const msgs = await r.json();
-      const sig = JSON.stringify(msgs);
-      if (sig === st.sig) return;
-      const stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
-      st.sig = sig;
-      drawChat(box, msgs, b, url);
-      if (!st.drawn || stuck) box.scrollTop = box.scrollHeight;
-      st.drawn = true;
+      st.msgs = await r.json();
+      showChat(box, st.msgs, b, url);
     } catch {
-      if (!st.sig) box.replaceChildren(el('p', 'live-chat-note bad', "Couldn't load the chat. Close the row and open it again."));
+      if (!box._ids) box.replaceChildren(el('p', 'live-chat-note bad', "Couldn't load the chat. Close the row and open it again."));
     } finally {
       st.busy = false;
     }
   }
 
-  function drawChat(box, msgs, b, url) {
-    box.replaceChildren();
-    if (!msgs.length) {
-      box.append(el('p', 'live-chat-note', 'No messages recorded for this sale yet.'));
-      return;
+  // showChat draws msgs into box. When the box already shows the start of
+  // the list it only appends the new ones, so a screen reader hears just
+  // those. It keeps the view at the bottom unless you scrolled up.
+  function showChat(box, msgs, b, url) {
+    const sig = JSON.stringify(msgs);
+    if (box._sig === sig) return;
+    const fresh = !box._ids;
+    const stuck = fresh || box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+    const ids = msgs.map((m) => m.id);
+    const old = box._ids || [];
+    const prefix = old.length && old.length <= ids.length && old.every((id, i) => id === ids[i])
+      && JSON.stringify(msgs.slice(0, old.length)) === box._head;
+    if (prefix) {
+      for (const m of msgs.slice(old.length)) box.append(bubble(m, b, url));
+    } else {
+      box.replaceChildren();
+      if (!msgs.length) box.append(el('p', 'live-chat-note', 'No messages recorded for this sale yet.'));
+      for (const m of msgs) box.append(bubble(m, b, url));
     }
-    for (const m of msgs) box.append(bubble(m, b, url));
+    box._ids = ids;
+    box._sig = sig;
+    box._head = sig;
+    if (stuck) box.scrollTop = box.scrollHeight;
   }
 
   function bubble(m, b, url) {
     const row = el('div', 'live-msg ' + (m.from_me ? 'me' : 'them') + (m.checking ? ' check' : ''));
     if (m.checking) row.append(el('span', 'live-msg-check', m.checking));
-    const pay = m.kind === 'payment' && /^Paid INR (\d+)\.(\d\d)/.exec(m.text || '');
+    const [first, ...rest] = String(m.text || '').split('\n');
+    const pay = m.kind === 'payment' && /^Paid INR (\d+)\.(\d\d)$/.exec(first);
     if (pay) {
       row.classList.add('pay');
-      row.append(el('b', 'live-pay', `₹${Number(pay[1]).toLocaleString('en-IN')}${pay[2] === '00' ? '' : '.' + pay[2]}`), el('small', '', 'WhatsApp Pay'));
+      row.append(el('b', 'live-pay', `₹${Number(pay[1]).toLocaleString('en-IN')}${pay[2] === '00' ? '' : '.' + pay[2]}`));
+      const note = rest.join('\n').replace(/^Note: /, '');
+      if (note) row.append(el('span', 'live-text', note));
+      row.append(el('small', '', 'WhatsApp Pay'));
     } else if (m.text) {
       row.append(el('span', 'live-text', m.text));
     }
@@ -499,7 +527,8 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
       const left = Math.max(0, until - n);
       const frac = until > from ? left / (until - from) : 0;
       r.querySelector('.arc').style.strokeDashoffset = String(100 - frac * 100);
-      r.querySelector('.live-left').textContent = !until ? '' : left >= 3600 ? `${Math.floor(left / 3600)}h ${Math.round((left % 3600) / 60)}m left`
+      const mins = Math.round(left / 60);
+      r.querySelector('.live-left').textContent = !until ? '' : mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m left`
         : left >= 60 ? `${Math.ceil(left / 60)}m left` : left > 0 ? 'Ending' : 'Ended';
     }
     for (const i of box.querySelectorAll('.live-drain i')) {
@@ -515,7 +544,9 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
   function jump() {
     const h = location.hash;
     if (!h.startsWith('#attn-parked-') || h === jumped) return;
-    const li = document.getElementById(decodeURIComponent(h.slice(1)));
+    let id;
+    try { id = decodeURIComponent(h.slice(1)); } catch { return; }
+    const li = document.getElementById(id);
     if (!li || !box.contains(li)) return;
     jumped = h;
     if (!li.classList.contains('open')) li.querySelector('.live-row').click();

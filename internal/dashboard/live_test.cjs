@@ -21,7 +21,7 @@ test('a buyer reads by state, and parked buyers say why', () => {
   assert.equal(L.liveBuyer(buyer('f', 'agreed', { agreed: 57, events: [{ at: 1, kind: 'image' }] }), v).word, 'Sent a picture');
 });
 
-test('rows put who needs you first, then the latest, and fold the finished', () => {
+test('rows put who needs you first, then who came first, and fold the finished', () => {
   const v = sale(1, { buyers: [
     buyer('talk-old', 'negotiating', { joined: 10 }),
     buyer('gone', 'passed'),
@@ -30,16 +30,16 @@ test('rows put who needs you first, then the latest, and fold the finished', () 
     buyer('pay', 'offered', { asked: 60 }),
   ] });
   const { active, done } = L.liveRows(v);
-  assert.deepEqual(active.map((r) => r.b.key), ['need', 'pay', 'talk-new', 'talk-old']);
+  assert.deepEqual(active.map((r) => r.b.key), ['need', 'pay', 'talk-old', 'talk-new']);
   assert.deepEqual(done.map((r) => r.b.key), ['gone']);
 });
 
-test('sales list yours, then extras, then friends, only while active', () => {
+test('sales list yours, then extras, then friends, soonest end first, only while active', () => {
   const D = { sales: [
-    sale(4, { for_friend: true, friend: 'Ravi' }),
+    sale(4, { for_friend: true, friend: 'Ravi', ends: 500 }),
     sale(3, { extra: 'Egg', meal: 'dinner#e1' }),
     sale(2, { state: 'sold' }),
-    sale(5, { for_friend: true, friend: 'Ana', buyers: [buyer('x', 'parked')] }),
+    sale(5, { for_friend: true, friend: 'Ana', ends: 400, buyers: [buyer('x', 'parked')] }),
     sale(1),
   ] };
   assert.deepEqual(L.liveSales(D).map((v) => v.id), [1, 3, 5, 4]);
@@ -52,6 +52,9 @@ test('the verdict names what sells and the line under it who needs you', () => {
   assert.equal(L.liveVerdict([sale(1), sale(2, { for_friend: true, friend: 'Ravi' })]), 'Selling 2 dinners');
   assert.equal(L.liveVerdict([sale(1), sale(2, { meal: 'lunch', base_meal: 'lunch' })]), 'Selling 2 meals');
   assert.equal(L.liveVerdict([sale(1, { extra: 'Egg', meal: 'dinner#e1' })]), 'Selling dinner egg');
+  const lunch = { meal: 'lunch', base_meal: 'lunch' }, snacks = { meal: 'snacks', base_meal: 'snacks' };
+  assert.equal(L.liveVerdict([sale(1, lunch), sale(2, lunch)]), 'Selling 2 lunches');
+  assert.equal(L.liveVerdict([sale(1, snacks), sale(2, snacks)]), 'Selling 2 snacks');
 
   const mine = sale(1, { buyers: [buyer('a', 'parked'), buyer('b', 'negotiating')] });
   const ravi = sale(2, { for_friend: true, friend: 'Ravi', buyers: [buyer('c', 'agreed')] });
@@ -68,6 +71,8 @@ test('the track fits the range and every pin, and stacks pins that touch', () =>
   const lifts = Object.fromEntries(tr.pins.map((p) => [p.key, p.lift]));
   assert.equal(lifts.c, 0);
   assert.notEqual(lifts.a, lifts.b);
+  const crowd = sale(2, { buyers: ['a', 'b', 'c', 'd'].map((k) => buyer(k, 'agreed', { agreed: 70 })) });
+  assert.ok(L.liveTrack(crowd, L.liveRows(crowd).active).pins.every((p) => p.lift <= 1), 'pins never lift past one step');
 });
 
 test('steps keep the haggle prices and drop repeats', () => {
