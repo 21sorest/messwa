@@ -19,6 +19,7 @@
 <link rel="stylesheet" href="sale.css">
 <link rel="stylesheet" href="sales.css">
 <link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="live.css">
 <script src="common.js" defer></script>
 <script src="shell.js" defer></script>
 <link rel="stylesheet" href="attention.css">
@@ -27,11 +28,12 @@
 <script src="sell.js" defer></script>
 <script src="sale.js" defer></script>
 <script src="app.js" defer></script>
+<script src="live.js" defer></script>
 <script src="home.js" defer></script>
 </head>
 <body data-page="home">
-<!-- Home (home.js): the verdict over the orb, today's meals, and a card
-     per thing that needs you. app.js feeds it api/state and api/sales and
+<!-- Home (home.js): the verdict over the orb, today's meals, a card
+     per thing that needs you, and live.js's card per running sale. app.js feeds it api/state and api/sales and
      keeps the sell sheet; attention.js hands it the attention items. -->
 <main class="app home" id="home">
   <h1 class="sr-only">Home</h1>
@@ -50,9 +52,11 @@
     <div class="rail-nodes" id="railNodes"></div>
   </nav>
 
-  <div class="sell-nudge" id="nudge" hidden></div>
-
   <section class="fixes" id="fixes" aria-label="Needs you" hidden></section>
+
+  <section class="live-sales" id="liveSales" aria-label="Selling now" hidden></section>
+
+  <div class="sell-nudge" id="nudge" hidden></div>
 </main>
 
 <div class="tip" id="tip" hidden></div>

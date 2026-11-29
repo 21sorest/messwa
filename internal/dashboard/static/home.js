@@ -191,7 +191,9 @@ function setupItems(D) {
 // parkedItems are buyers the bot stopped answering on a running sale, the
 // ones Sales marks "needs you". api/attention leaves them out, so Home finds
 // them in the ledger's running tasks. They go once you act on the sale.
-function parkedItems(N) {
+// Sales whose ids are in shown have a live.js card that already lists
+// these buyers first, so they are left out.
+function parkedItems(N, shown = new Set()) {
   if (!N) return [];
   const cells = [...(N.days || []), ...(N.upcoming || [])].flatMap((d) => (d.cells || []).map((c) => [d.date, c]));
   if (N.ahead) cells.push([N.ahead.date, N.ahead.cell]);
@@ -206,7 +208,7 @@ function parkedItems(N) {
   for (const [date, meal, t] of tasks) {
     for (const b of t.buyers || []) {
       const id = `parked-${t.id}-${b.key}`;
-      if (b.state !== 'parked' || b.muted || seen.has(id)) continue;
+      if (b.state !== 'parked' || b.muted || seen.has(id) || shown.has(t.id)) continue;
       seen.add(id);
       out.push({ id, kind: 'parked', date, meal, task: t.id, buyer: b.key, name: b.name || '', phone: b.phone || '', price: b.price || 0, resolvable: false });
     }
@@ -269,22 +271,30 @@ if (typeof document !== 'undefined' && document.getElementById('home')) {
 
   // ---------- verdict, since and orb ----------
 
+  const liveNow = () => (typeof liveSales === 'function' ? liveSales(D) : []);
+
   function cardItems() {
-    const items = attn ? [...parkedItems(N), ...attn.items].filter((x) => !gone.has(x.id)) : [];
+    const shown = new Set(liveNow().map((v) => v.id));
+    const items = attn ? [...parkedItems(N, shown), ...attn.items].filter((x) => !gone.has(x.id)) : [];
     return [...setupItems(D), ...items];
   }
 
   function drawTop() {
     const needs = cardItems().length;
+    const sales = liveNow();
     const wk = weekTotal(N);
-    // Until attention.js answers, Home can't say all is good.
-    const text = attn || needs ? verdictText(needs, wk != null ? wk : visit ? visit.week_total : 0) : '\u00a0';
+    // While sales run and nothing else needs you, the verdict says what is
+    // selling and the line under it who needs you there. Until
+    // attention.js answers, Home can't say all is good.
+    const text = sales.length && !needs ? liveVerdict(sales)
+      : attn || needs ? verdictText(needs, wk != null ? wk : visit ? visit.week_total : 0) : '\u00a0';
     if (verdict.textContent !== text) verdict.textContent = text;
-    home.classList.toggle('needs', needs > 0);
-    since.textContent = visit ? sinceText(visit, now(), tz()) : '';
+    const buyerNeeds = sales.some((v) => liveRows(v).active.some((r) => r.l.tone === 'need'));
+    home.classList.toggle('needs', needs > 0 || buyerNeeds);
+    since.textContent = sales.length && !needs ? liveSub(sales) : visit ? sinceText(visit, now(), tz()) : '';
     since.hidden = !since.textContent;
     const live = !!(D && (D.sales || []).some((s) => s.state === 'active'));
-    const st = orbState({ connected, live, needs });
+    const st = orbState({ connected, live, needs: needs + (buyerNeeds ? 1 : 0) });
     orb.dataset.mode = st.mode;
     orb.classList.toggle('is-attn', st.attn);
     const says = st.mode === 'off' ? 'WhatsApp is disconnected.'
@@ -633,6 +643,7 @@ if (typeof document !== 'undefined' && document.getElementById('home')) {
   // reloads that every 15s at most rather than app.js's three minutes.
   window.homeRender = () => {
     if (typeof nudgeAt !== 'undefined' && Date.now() - nudgeAt > 15000) loadNudge(true);
+    if (typeof liveRender === 'function') liveRender();
     drawTop();
     drawRail();
     drawCards();
