@@ -43,12 +43,14 @@ function liveBuyer(b, v) {
   const out = (tone, word, rank, extra) => ({ tone, word, rank, price, pin, timer: null, ...extra });
   if (b.muted) return out('gone', 'Muted', 9);
   if (b.refund || b.state === 'parked') return out('need', liveReason(b), 0);
-  if (liveHas(b, 'image') && !liveHas(b, 'qr_sent') && b.state !== 'bought') return out('check', 'Sent a picture', 1);
+  // A buyer still in their pay window keeps the countdown, picture or not,
+  // like look() in sale.js.
   if (b.state === 'offered') {
     const amt = b.asked || b.agreed;
     return out('pay', amt ? `Paying ${liveRup(amt)}` : 'Asked to pay', 2,
       b.pay_until ? { timer: [b.pay_until - LIVE_PAY_SECS, b.pay_until] } : {});
   }
+  if (liveHas(b, 'image') && !liveHas(b, 'qr_sent') && b.state !== 'bought') return out('check', 'Sent a picture', 1);
   if (b.state === 'handed_off') return out('check', 'Handed to you', 1);
   if (b.state === 'agreed') return out('wait', 'Agreed, next in line', 3);
   if (b.state === 'negotiating') {
@@ -112,9 +114,9 @@ function liveSub(sales) {
     parts.push(mine ? `Yours and ${names.join(', ')}` : liveCap(names.join(', ')));
   }
   const need = sales.reduce((n, v) => n + liveRows(v).active.filter((r) => r.l.tone === 'need').length, 0);
-  const talking = sales.reduce((n, v) => n + liveRows(v).active.length, 0);
+  const active = sales.reduce((n, v) => n + liveRows(v).active.length, 0);
   if (need) parts.push(need === 1 ? '1 buyer needs you' : `${need} buyers need you`);
-  else if (talking) parts.push(talking === 1 ? '1 buyer talking' : `${talking} buyers talking`);
+  else if (active) parts.push(active === 1 ? '1 buyer active' : `${active} buyers active`);
   else parts.push('Waiting for buyers');
   return parts.join(' · ');
 }
@@ -340,6 +342,7 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     const chat = el('div', 'live-chat');
     chat.setAttribute('role', 'log');
     chat.setAttribute('aria-label', 'Chat');
+    chat.tabIndex = 0; // so a keyboard can scroll it; inert while the row is shut
     const acts = el('div', 'live-acts');
     inner.append(steps, chat, acts);
     const wrap = el('div');
@@ -473,6 +476,7 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     if (box._sig === sig) return;
     const fresh = !box._ids;
     const stuck = fresh || box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+    const was = box.scrollTop;
     const ids = msgs.map((m) => m.id);
     const old = box._ids || [];
     const prefix = old.length && old.length <= ids.length && old.every((id, i) => id === ids[i])
@@ -488,6 +492,7 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     box._sig = sig;
     box._head = sig;
     if (stuck) box.scrollTop = box.scrollHeight;
+    else if (!prefix) box.scrollTop = was;
   }
 
   function bubble(m, b, url) {

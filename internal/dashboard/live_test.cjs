@@ -19,6 +19,8 @@ test('a buyer reads by state, and parked buyers say why', () => {
   assert.equal(L.liveBuyer(buyer('d', 'negotiating', { muted: true }), v).tone, 'gone');
   assert.equal(L.liveBuyer(buyer('e', 'parked', { refund: 60 }), v).word, 'Refund ₹60 due');
   assert.equal(L.liveBuyer(buyer('f', 'agreed', { agreed: 57, events: [{ at: 1, kind: 'image' }] }), v).word, 'Sent a picture');
+  const payPic = L.liveBuyer(buyer('g', 'offered', { asked: 60, pay_until: 1300, events: [{ at: 1, kind: 'image' }] }), v);
+  assert.deepEqual([payPic.tone, payPic.timer], ['pay', [1000, 1300]]);
 });
 
 test('rows put who needs you first, then who came first, and fold the finished', () => {
@@ -59,7 +61,7 @@ test('the verdict names what sells and the line under it who needs you', () => {
   const mine = sale(1, { buyers: [buyer('a', 'parked'), buyer('b', 'negotiating')] });
   const ravi = sale(2, { for_friend: true, friend: 'Ravi', buyers: [buyer('c', 'agreed')] });
   assert.equal(L.liveSub([mine, ravi]), "Yours and Ravi's · 1 buyer needs you");
-  assert.equal(L.liveSub([sale(1, { buyers: [buyer('b', 'negotiating')] })]), '1 buyer talking');
+  assert.equal(L.liveSub([sale(1, { buyers: [buyer('b', 'negotiating')] })]), '1 buyer active');
   assert.equal(L.liveSub([sale(2, { for_friend: true })]), "A friend's · Waiting for buyers");
 });
 

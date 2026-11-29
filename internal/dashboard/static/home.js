@@ -291,7 +291,7 @@ if (typeof document !== 'undefined' && document.getElementById('home')) {
     if (verdict.textContent !== text) verdict.textContent = text;
     const buyerNeeds = sales.some((v) => liveRows(v).active.some((r) => r.l.tone === 'need'));
     home.classList.toggle('needs', needs > 0 || buyerNeeds);
-    since.textContent = sales.length ? liveSub(sales) : visit ? sinceText(visit, now(), tz()) : '';
+    since.textContent = sales.length && !needs ? liveSub(sales) : visit ? sinceText(visit, now(), tz()) : '';
     since.hidden = !since.textContent;
     const live = !!(D && (D.sales || []).some((s) => s.state === 'active'));
     const st = orbState({ connected, live, needs: needs + (buyerNeeds ? 1 : 0) });
