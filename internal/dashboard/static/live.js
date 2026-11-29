@@ -443,7 +443,10 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
     const k = `${v.id}:${b.key}`;
     const st = chats.get(k) || { at: 0, msgs: null, busy: false };
     chats.set(k, st);
-    const box = li.querySelector('.live-chat');
+    // A row rebuilt while a fetch runs gets a new box: the fetch draws into
+    // whichever box is current when it lands.
+    st.box = li.querySelector('.live-chat');
+    const box = st.box;
     const url = `api/sale-conversation?id=${encodeURIComponent(v.id)}&buyer=${encodeURIComponent(b.key)}`;
     if (st.msgs && !box._ids) showChat(box, st.msgs, b, url);
     if (st.busy || (!now && Date.now() - st.at < 10000)) return;
@@ -454,9 +457,9 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
       const r = await fetch(url, { cache: 'no-store' });
       if (!r.ok) throw new Error();
       st.msgs = await r.json();
-      showChat(box, st.msgs, b, url);
+      showChat(st.box, st.msgs, b, url);
     } catch {
-      if (!box._ids) box.replaceChildren(el('p', 'live-chat-note bad', "Couldn't load the chat. Close the row and open it again."));
+      if (!st.box._ids) st.box.replaceChildren(el('p', 'live-chat-note bad', "Couldn't load the chat. Close the row and open it again."));
     } finally {
       st.busy = false;
     }
@@ -527,9 +530,9 @@ if (typeof document !== 'undefined' && document.getElementById('liveSales')) {
       const left = Math.max(0, until - n);
       const frac = until > from ? left / (until - from) : 0;
       r.querySelector('.arc').style.strokeDashoffset = String(100 - frac * 100);
-      const mins = Math.round(left / 60);
+      const mins = Math.ceil(left / 60);
       r.querySelector('.live-left').textContent = !until ? '' : mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m left`
-        : left >= 60 ? `${Math.ceil(left / 60)}m left` : left > 0 ? 'Ending' : 'Ended';
+        : left >= 60 ? `${mins}m left` : left > 0 ? 'Ending' : 'Ended';
     }
     for (const i of box.querySelectorAll('.live-drain i')) {
       const from = +i.dataset.from, until = +i.dataset.until;
