@@ -34,7 +34,7 @@ $('pick').append(svgEl(pix([
 // S is what chatPlan reads. See welcome-plan.js.
 const S = {
   name: '', status: 'pending', canStoreKeys: true, keySet: false,
-  wa: null, qrMode: false, phone: '',
+  wa: null, qrMode: false, phone: '', codeLoading: false,
   sell: null, upi: null, acks: {}, edit: null, errors: {},
 };
 
@@ -126,7 +126,13 @@ function bubble(it) {
 function pairCode(code) {
   const row = el('div', 'pair');
   const box = el('div', 'pair-code');
-  box.append(el('span', 'pair-text', code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code));
+  // whatsmeow sends the code as ABCD-1234; WhatsApp's boxes take the 8
+  // characters without the dash.
+  const raw = code.replace(/[^0-9a-z]/gi, '');
+  const text = el('span', 'pair-text', raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : code);
+  box.append(text);
+  const said = el('span', 'sr');
+  said.setAttribute('role', 'status');
   const copy = el('button', 'pair-copy');
   copy.type = 'button';
   copy.title = 'Copy code';
@@ -134,18 +140,19 @@ function pairCode(code) {
   copy.append(svgEl(COPY_ICON));
   let reset = null;
   copy.addEventListener('click', async () => {
-    // WhatsApp's boxes take the 8 characters without the dash.
-    const ok = await copyText(code);
+    const ok = await copyText(raw);
     copy.replaceChildren(svgEl(ok ? DONE_ICON : COPY_ICON));
-    copy.setAttribute('aria-label', ok ? 'Copied' : 'Copy failed');
+    said.textContent = ok ? 'Copied' : 'Couldn\'t copy. The code is selected, copy it from there.';
+    // Without a clipboard, select the code so a long press copies it.
+    if (!ok) getSelection().selectAllChildren(text);
     clearTimeout(reset);
     reset = setTimeout(() => {
       copy.replaceChildren(svgEl(COPY_ICON));
-      copy.setAttribute('aria-label', 'Copy code');
+      said.textContent = '';
     }, 2000);
   });
   box.append(copy);
-  row.append(box);
+  row.append(box, said);
   // On a computer the code goes into the phone, so there's nothing to open.
   if (matchMedia('(pointer: coarse)').matches) {
     const open = el('a', 'pair-wa');
@@ -182,11 +189,14 @@ async function copyText(s) {
     t.value = s;
     t.setAttribute('readonly', '');
     t.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    const was = document.activeElement;
     document.body.append(t);
     t.select();
+    t.setSelectionRange(0, s.length); // iOS ignores select() alone
     let ok = false;
     try { ok = document.execCommand('copy'); } catch { /* not allowed */ }
     t.remove();
+    was?.focus?.({ preventScroll: true });
     return ok;
   }
 }
@@ -517,11 +527,12 @@ async function getCode(phone) {
   setErr('code');
   S.phone = phone;
   S.wa = { ...S.wa, code: '' };
+  S.codeLoading = true;
   render();
   try {
     const d = await send('POST', 'api/whatsapp/code', { phone });
     if (d.code) S.wa = { ...S.wa, code: d.code };
-  } catch (x) { setErr('code', x); }
+  } catch (x) { setErr('code', x); } finally { S.codeLoading = false; }
   render();
 }
 
@@ -594,7 +605,8 @@ async function paintWhatsApp() {
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     const was = !!(S.wa && S.wa.linked);
     if (done()) return;
-    S.wa = d;
+    // A poll during a code request still has the old code: keep it hidden.
+    S.wa = S.codeLoading ? { ...d, code: '' } : d;
     setErr('wa', d.error && !d.linked ? new Error(d.error) : null);
     if (!d.linked && !d.pairing) startLink();
     if (!d.linked && !waTimer) waTimer = setInterval(paintWhatsApp, 3000);

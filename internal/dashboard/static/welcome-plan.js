@@ -11,6 +11,7 @@
 //   wa: the last /api/whatsapp answer, or null before it arrives
 //   qrMode, phone: linking by QR instead of the default phone code, and
 //     the number typed for the code
+//   codeLoading: a code request is on its way
 //   sell: the last /api/setup-sell answer, or null
 //   upi: the saved UPI ID, or null before it loads
 //   acks: the questions answered on this browser that the server can't
@@ -93,6 +94,9 @@ function chatPlan(s) {
     if (s.phone) me('wa-phone-a', s.phone);
     if (s.wa.code) {
       bot('wa-code', 'In WhatsApp open Settings › Linked devices › Link a device, tap Link with phone number instead, then type:', { code: s.wa.code });
+    } else if (s.phone && !s.codeLoading && !(s.errors && s.errors.code)) {
+      // A code lasts as long as its linking session, about 160 seconds.
+      bot('wa-code-gone', 'That code ran out. Send your number again for a new one.', { tone: 'dim' });
     }
     err('wa');
     err('code');

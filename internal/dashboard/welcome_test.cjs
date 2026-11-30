@@ -65,6 +65,13 @@ test('the WhatsApp step asks for a number first, with a QR on request', () => {
   assert.deepEqual(asks(p), ['phone']);
 });
 
+test('a code that ran out says so, but not while a new one loads', () => {
+  const base = { keySet: true, phone: '+91 90000 00000', wa: { linked: false, pairing: true, code: '' } };
+  assert.equal(chatPlan(state(base)).items.at(-1).key, 'wa-code-gone');
+  assert.equal(chatPlan(state({ ...base, codeLoading: true })).items.at(-1).key, 'wa-phone-a');
+  assert.equal(chatPlan(state({ ...base, errors: { code: 'bad number' } })).items.at(-1).key, 'code-err');
+});
+
 test('before WhatsApp answers, the bot is typing', () => {
   const p = chatPlan(state({ keySet: true, wa: null }));
   assert.equal(p.items.at(-1).typing, true);
