@@ -9,7 +9,8 @@
 //   name, status ('pending', 'requested', 'declined', 'active')
 //   canStoreKeys, keySet
 //   wa: the last /api/whatsapp answer, or null before it arrives
-//   codeMode, phone: linking by phone number, and the number typed
+//   qrMode, phone: linking by QR instead of the default phone code, and
+//     the number typed for the code
 //   sell: the last /api/setup-sell answer, or null
 //   upi: the saved UPI ID, or null before it loads
 //   acks: the questions answered on this browser that the server can't
@@ -80,16 +81,18 @@ function chatPlan(s) {
     return done('wa', null);
   }
   if (!s.wa.linked) {
-    if (!s.codeMode) {
+    // A code is the default: it works when the phone with WhatsApp is the
+    // one reading this page, where a QR can't be scanned.
+    if (s.qrMode) {
+      me('wa-mode', 'Scan a QR instead');
       bot('wa-qr', 'WhatsApp › Settings › Linked devices › Link a device. Then scan:', { qr: s.wa.qr || '' });
       err('wa');
       return done('wa', { chips: [{ id: 'phone', label: 'Use phone number instead' }] });
     }
-    me('wa-mode', 'Use phone number instead');
-    bot('wa-phone-q', 'What\'s your WhatsApp number?');
+    bot('wa-phone-q', 'What\'s your WhatsApp number? I\'ll give you a code to type in WhatsApp.');
     if (s.phone) me('wa-phone-a', s.phone);
     if (s.wa.code) {
-      bot('wa-code', 'In WhatsApp tap Link with phone number instead, then type:', { code: s.wa.code });
+      bot('wa-code', 'In WhatsApp open Settings › Linked devices › Link a device, tap Link with phone number instead, then type:', { code: s.wa.code });
     }
     err('wa');
     err('code');

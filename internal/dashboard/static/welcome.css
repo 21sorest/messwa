@@ -99,12 +99,34 @@ body.welcome { display: flex; flex-direction: column; min-height: 100dvh; }
 .qr img { display: block; width: 220px; max-width: 100%; background: #fff; padding: 10px; border-radius: 12px; image-rendering: pixelated; }
 .qr.loading { width: 220px; max-width: 100%; aspect-ratio: 1; border-radius: 12px; background: #10141c; border: 1px dashed var(--line); }
 
+/* the linking code, copy inside it, and on phones WhatsApp beside it */
+.pair { display: flex; align-items: stretch; gap: 8px; margin-top: 8px; }
 .pair-code {
-  margin-top: 8px; padding: 10px 16px; border-radius: 12px; text-align: center;
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 6px 4px 6px 10px; border-radius: 12px;
   background: #10141c; border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
-  font: 700 26px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 4px; color: var(--gold);
-  user-select: all;
 }
+.pair-text {
+  flex: 1; min-width: 0; text-align: center; white-space: nowrap; user-select: all;
+  /* shrinks on narrow phones so the copy button stays inside the box */
+  font: 700 clamp(18px, 5.6vw, 24px) ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: clamp(1px, .7vw, 3px); color: var(--gold);
+}
+.pair-copy {
+  flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; cursor: pointer;
+  background: transparent; border: 0; color: var(--gold); transition: background .15s, transform .1s;
+}
+.pair-copy svg { width: 22px; height: 22px; }
+.pair-copy:hover { background: color-mix(in srgb, var(--gold) 12%, transparent); }
+.pair-copy:active, .pair-wa:active { transform: scale(.92); }
+.pair-wa {
+  position: relative; flex: none; display: grid; place-items: center; width: 54px; border-radius: 12px;
+  background: #25d366; box-shadow: 0 6px 18px rgba(37, 211, 102, .25); transition: transform .1s;
+}
+.pair-wa > svg { width: 30px; height: 30px; }
+.pair-go {
+  position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--bot); border: 1.5px solid #25d366; color: #25d366;
+}
+.pair-go svg { width: 11px; height: 11px; }
 
 /* the group picker: tap order is posting order */
 .g-pick { display: flex; flex-direction: column; gap: 6px; }

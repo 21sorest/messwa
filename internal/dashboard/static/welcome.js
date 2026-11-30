@@ -34,7 +34,7 @@ $('pick').append(svgEl(pix([
 // S is what chatPlan reads. See welcome-plan.js.
 const S = {
   name: '', status: 'pending', canStoreKeys: true, keySet: false,
-  wa: null, codeMode: false, phone: '',
+  wa: null, qrMode: false, phone: '',
   sell: null, upi: null, acks: {}, edit: null, errors: {},
 };
 
@@ -95,7 +95,7 @@ function bubble(it) {
     b.append(t, el('span', 'sr', it.secret));
   } else if (it.text) b.append(text(it.text));
   if ('qr' in it) b.append(qrBox(it.qr));
-  if (it.code) b.append(el('div', 'pair-code', it.code.length === 8 ? `${it.code.slice(0, 4)}-${it.code.slice(4)}` : it.code));
+  if (it.code) b.append(pairCode(it.code));
   if (it.groups) { b.classList.add('wide'); b.append(groupPicker(it)); }
   if (it.demo) { b.classList.add('wide', 'demo-wrap'); b.append(demo(it.demo)); }
   if (it.waiting) b.append(el('span', 'waiting', 'waiting for an admin'));
@@ -119,6 +119,76 @@ function bubble(it) {
     b.prepend(t);
   }
   return b;
+}
+
+// pairCode shows the WhatsApp linking code with a copy button inside it
+// and, on a phone, a WhatsApp button beside it to go type it in.
+function pairCode(code) {
+  const row = el('div', 'pair');
+  const box = el('div', 'pair-code');
+  box.append(el('span', 'pair-text', code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code));
+  const copy = el('button', 'pair-copy');
+  copy.type = 'button';
+  copy.title = 'Copy code';
+  copy.setAttribute('aria-label', 'Copy code');
+  copy.append(svgEl(COPY_ICON));
+  let reset = null;
+  copy.addEventListener('click', async () => {
+    // WhatsApp's boxes take the 8 characters without the dash.
+    const ok = await copyText(code);
+    copy.replaceChildren(svgEl(ok ? DONE_ICON : COPY_ICON));
+    copy.setAttribute('aria-label', ok ? 'Copied' : 'Copy failed');
+    clearTimeout(reset);
+    reset = setTimeout(() => {
+      copy.replaceChildren(svgEl(COPY_ICON));
+      copy.setAttribute('aria-label', 'Copy code');
+    }, 2000);
+  });
+  box.append(copy);
+  row.append(box);
+  // On a computer the code goes into the phone, so there's nothing to open.
+  if (matchMedia('(pointer: coarse)').matches) {
+    const open = el('a', 'pair-wa');
+    open.href = 'whatsapp://send';
+    open.title = 'Open WhatsApp';
+    open.setAttribute('aria-label', 'Open WhatsApp');
+    // The arrow badge says it leaves for the app.
+    const go = el('span', 'pair-go');
+    go.append(svgEl(GO_ICON));
+    open.append(svgEl(WA_ICON), go);
+    row.append(open);
+  }
+  return row;
+}
+
+// Material's content_copy and check icons (Apache 2.0).
+const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>';
+const DONE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#5be37a" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>';
+
+// An arrow out to the top right: this opens another app.
+const GO_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5h5.5V8M9.5 2.5 3 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// WhatsApp's logo, white on its green (path from Simple Icons).
+const WA_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#fff" d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg>`;
+
+// copyText puts s on the clipboard. Plain http has no clipboard API, so it
+// falls back to copying a selected field.
+async function copyText(s) {
+  try {
+    await navigator.clipboard.writeText(s);
+    return true;
+  } catch {
+    const t = el('textarea');
+    t.value = s;
+    t.setAttribute('readonly', '');
+    t.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.append(t);
+    t.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { /* not allowed */ }
+    t.remove();
+    return ok;
+  }
 }
 
 function qrBox(src) {
@@ -465,7 +535,7 @@ async function chip(id) {
     return render();
   }
   if (id === 'phone' || id === 'qr') {
-    S.codeMode = id === 'phone';
+    S.qrMode = id === 'qr';
     setErr('code');
     render();
     return paintWhatsApp();
@@ -501,7 +571,7 @@ async function chip(id) {
 // The chat starts linking as soon as the page opens and starts a new
 // session whenever the last one runs out (they last about 160 seconds), so
 // a fresh QR is always up. It checks every 3 seconds, since the QR rotates.
-// The phone-number mode shows a code instead.
+// The QR shows only when asked for; the default is a phone code.
 let waTimer = null;
 let waRetry = null;
 let restarting = false;
