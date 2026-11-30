@@ -88,12 +88,18 @@ func TestSellRemindersFind(t *testing.T) {
 		extraMu.Lock()
 		extraMeals = append(extraMeals, meal)
 		extraMu.Unlock()
-		if meal != "dinner" {
+		switch meal {
+		case "breakfast":
+			return []portal.ExtraRegistration{
+				{ID: "e0", Date: "2026-11-30", Meal: "breakfast", Name: "Omelette", Mess: "palash", Rate: "2500"},
+			}, nil
+		case "dinner":
+			return []portal.ExtraRegistration{
+				{ID: "e1", Date: "2026-11-30", Meal: "dinner", Name: "Chicken Biryani", Mess: "kadamba", Rate: "7000"},
+			}, nil
+		default:
 			return nil, nil
 		}
-		return []portal.ExtraRegistration{
-			{ID: "e1", Date: "2026-11-30", Meal: "dinner", Name: "Chicken Biryani", Mess: "kadamba", Rate: "7000"},
-		}, nil
 	}
 	origBill := readBill
 	defer func() { readBill = origBill }()
@@ -162,5 +168,17 @@ func TestSellRemindersFind(t *testing.T) {
 	regErr = errors.New("portal 503")
 	if _, err := remErr.Find(ctx, u, due); err == nil {
 		t.Fatal("transient portal error was swallowed, want error")
+	}
+
+	// An eaten main meal still yields its unused registered extra while its window is open.
+	regErr = nil
+	now = time.Date(2026, 11, 30, 8, 15, 0, 0, loc)
+	remAte := NewSellReminders(cfg, srv, nil)
+	ateGot, err := remAte.Find(ctx, u, map[string]bool{"2026-11-30|breakfast": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ateGot) == 0 || ateGot[0].Meal != "breakfast" || ateGot[0].Extra != "Omelette" {
+		t.Fatalf("ate meal with unused extra: got %+v, want Omelette extra on breakfast", ateGot)
 	}
 }

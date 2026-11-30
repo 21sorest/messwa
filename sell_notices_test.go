@@ -208,16 +208,33 @@ func TestSellNoticesReminders(t *testing.T) {
 		t.Fatalf("finder.calls = %d, want 1 (cached)", finder.calls)
 	}
 
-	// While unsent (or AlertFailed), recheck cadence is reminderRecheckSoon (3m).
-	if err := st.RecordAlertOutcome(ctx, 1, notify.ChannelWebPush, []string{got[0].ID}, store.AlertFailed, "503", now.Add(time.Minute), now); err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(reminderRecheckSoon + time.Second)
+	// Invalidate forces an immediate refresh (e.g. when a sale starts).
+	sn.Invalidate()
 	if _, err := sn.Notices(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if finder.calls != 2 {
-		t.Fatalf("with AlertFailed expected 3m recheck, calls=%d", finder.calls)
+		t.Fatalf("after Invalidate expected refresh, calls=%d", finder.calls)
+	}
+
+	// When a failed reminder reaches its RetryAfter (1m < 3m), reminders re-checks
+	// immediately so a meal dealt with meanwhile isn't retried.
+	if err := st.RecordAlertOutcome(ctx, 1, notify.ChannelWebPush, []string{got[0].ID}, store.AlertFailed, "503", now.Add(time.Minute), now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(30 * time.Second) // before RetryAfter: still cached
+	if _, err := sn.Notices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if finder.calls != 2 {
+		t.Fatalf("before RetryAfter expected cached, calls=%d", finder.calls)
+	}
+	now = now.Add(35 * time.Second) // past RetryAfter: forces fresh check
+	if _, err := sn.Notices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if finder.calls != 3 {
+		t.Fatalf("at RetryAfter expected refresh before retry, calls=%d", finder.calls)
 	}
 
 	// Once AlertSent, recheck cadence drops to reminderRecheck (10m).
@@ -228,7 +245,7 @@ func TestSellNoticesReminders(t *testing.T) {
 	if _, err := sn.Notices(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if finder.calls != 2 {
+	if finder.calls != 3 {
 		t.Fatalf("after AlertSent expected 10m cache, calls=%d", finder.calls)
 	}
 
@@ -242,14 +259,14 @@ func TestSellNoticesReminders(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("portal error leaked stale reminders: %+v", got)
 	}
-	if finder.calls != 3 {
-		t.Fatalf("finder.calls = %d, want 3", finder.calls)
+	if finder.calls != 4 {
+		t.Fatalf("finder.calls = %d, want 4", finder.calls)
 	}
 	now = now.Add(time.Minute) // still in 3m error backoff
 	if _, err := sn.Notices(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if finder.calls != 3 {
+	if finder.calls != 4 {
 		t.Fatalf("finder retried too soon after error: calls=%d", finder.calls)
 	}
 	now = now.Add(reminderRecheckSoon)
@@ -257,7 +274,7 @@ func TestSellNoticesReminders(t *testing.T) {
 	if _, err := sn.Notices(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if finder.calls != 4 {
+	if finder.calls != 5 {
 		t.Fatalf("finder didn't retry after error backoff: calls=%d", finder.calls)
 	}
 

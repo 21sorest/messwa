@@ -94,7 +94,7 @@ func (r *SellReminders) Find(ctx context.Context, u *accounts.User, due map[stri
 		}
 		// The meal itself is selling, sold, eaten or not registered; its
 		// extras can still go on their own.
-		if c.State == "ate" || c.State == "wasted" || c.State == "unknown" {
+		if c.State == "wasted" || c.State == "unknown" {
 			continue
 		}
 		for _, e := range extras {

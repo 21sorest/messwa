@@ -60,6 +60,14 @@ func newSellNotices(id int64, srv *mcpserver.Server, st *store.Store, acc *accou
 	}
 }
 
+// Invalidate clears the cached reminder list so the next poll re-checks
+// the ledger (for example, after a sale starts or finishes).
+func (s *sellNotices) Invalidate() {
+	s.mu.Lock()
+	s.foundAt = time.Time{}
+	s.mu.Unlock()
+}
+
 // Notices is the notify.DispatcherConfig.Notices source.
 func (s *sellNotices) Notices(ctx context.Context) ([]notify.Notice, error) {
 	u, err := s.user(ctx)
@@ -172,11 +180,16 @@ func (s *sellNotices) reminders(ctx context.Context, u *accounts.User, now time.
 				}
 			}
 			if fresh {
-				every := reminderRecheck
-				if s.anyUnsent(ctx, found, now) {
-					every = reminderRecheckSoon
+				unsent, retryDue := s.deliveryState(ctx, found, now)
+				if retryDue {
+					fresh = false
+				} else {
+					every := reminderRecheck
+					if unsent {
+						every = reminderRecheckSoon
+					}
+					fresh = now.Sub(foundAt) < every
 				}
-				fresh = now.Sub(foundAt) < every
 			}
 		}
 	}
@@ -206,9 +219,10 @@ func (s *sellNotices) reminders(ctx context.Context, u *accounts.User, now time.
 	return out
 }
 
-// anyUnsent reports whether a found reminder that is due hasn't been sent on
-// Web Push yet.
-func (s *sellNotices) anyUnsent(ctx context.Context, found []notify.Reminder, now time.Time) bool {
+// deliveryState reports whether any due reminder hasn't been sent on Web Push
+// yet, and whether a failed reminder is due to retry now (which forces a fresh
+// ledger check so a meal already dealt with isn't retried).
+func (s *sellNotices) deliveryState(ctx context.Context, found []notify.Reminder, now time.Time) (unsent, retryDue bool) {
 	var ids []string
 	for _, r := range found {
 		if reminderDue(r.Start, r.End, now) {
@@ -216,18 +230,22 @@ func (s *sellNotices) anyUnsent(ctx context.Context, found []notify.Reminder, no
 		}
 	}
 	if len(ids) == 0 {
-		return false
+		return false, false
 	}
 	got, err := s.st.AlertDeliveriesForItems(ctx, s.userID, notify.ChannelWebPush, ids)
 	if err != nil {
-		return true
+		return true, false
 	}
 	for _, id := range ids {
-		if rec, ok := got[id]; !ok || rec.Status != store.AlertSent {
-			return true
+		rec, ok := got[id]
+		if !ok || rec.Status != store.AlertSent {
+			unsent = true
+		}
+		if ok && rec.Status == store.AlertFailed && (rec.RetryAfter.IsZero() || !now.Before(rec.RetryAfter)) {
+			retryDue = true
 		}
 	}
-	return false
+	return unsent, retryDue
 }
 
 func reminderDue(start, end, now time.Time) bool {
