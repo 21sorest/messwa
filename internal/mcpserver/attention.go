@@ -58,7 +58,11 @@ func (s *Server) Attention(ctx context.Context, user int64) ([]AttentionItem, er
 	}
 	for _, d := range ds {
 		if d.State == "sending" {
-			add("delivery", "delivery:"+d.Date+d.Meal, "Check QR delivery", "They paid, but the QR may not have reached them. Ask before you resend it.", d.Date, d.Meal, d.TaskID, false, true)
+			detail := "They paid, but the QR may not have reached them. Ask before you resend it."
+			if d.PaymentKind == store.PaidUnreadable {
+				detail = "The QR may not have reached them, and WhatsApp didn't show how much they paid. Check your UPI app, then ask before you resend it."
+			}
+			add("delivery", "delivery:"+d.Date+d.Meal, "Check QR delivery", detail, d.Date, d.Meal, d.TaskID, false, true)
 		}
 		// The QR went out for a WhatsApp Pay message with no amount; only
 		// your UPI app can say whether the money came.

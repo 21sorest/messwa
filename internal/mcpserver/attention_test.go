@@ -5,6 +5,7 @@ import (
 	"messwa/internal/config"
 	"messwa/internal/store"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -183,7 +184,7 @@ func TestAttentionUnreadablePayment(t *testing.T) {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
 	// While the send is in doubt, only the delivery check shows.
-	if items, err := s.Attention(ctx, 1); err != nil || len(items) != 1 || items[0].Kind != "delivery" {
+	if items, err := s.Attention(ctx, 1); err != nil || len(items) != 1 || items[0].Kind != "delivery" || !strings.Contains(items[0].Detail, "Check your UPI app") {
 		t.Fatalf("sending: items = %+v, %v", items, err)
 	}
 	if err = st.FinishDelivery(ctx, d, "out"); err != nil {
