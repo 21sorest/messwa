@@ -34,7 +34,7 @@ $('pick').append(svgEl(pix([
 // S is what chatPlan reads. See welcome-plan.js.
 const S = {
   name: '', status: 'pending', canStoreKeys: true, keySet: false,
-  wa: null, qrMode: false, phone: '', codeLoading: false,
+  wa: null, qrMode: false, phone: '', codeLoading: false, codeSeen: false,
   sell: null, upi: null, acks: {}, edit: null, errors: {},
 };
 
@@ -129,7 +129,10 @@ function pairCode(code) {
   // whatsmeow sends the code as ABCD-1234; WhatsApp's boxes take the 8
   // characters without the dash.
   const raw = code.replace(/[^0-9a-z]/gi, '');
-  const text = el('span', 'pair-text', raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : code);
+  // CSS draws the dash, so selecting the code by hand copies no dash.
+  const text = el('span', 'pair-text');
+  if (raw.length === 8) text.append(el('span', '', raw.slice(0, 4)), el('span', 'pair-b', raw.slice(4)));
+  else text.textContent = code;
   box.append(text);
   const said = el('span', 'sr');
   said.setAttribute('role', 'status');
@@ -142,7 +145,9 @@ function pairCode(code) {
   copy.addEventListener('click', async () => {
     const ok = await copyText(raw);
     copy.replaceChildren(svgEl(ok ? DONE_ICON : COPY_ICON));
-    said.textContent = ok ? 'Copied' : 'Couldn\'t copy. The code is selected, copy it from there.';
+    // Cleared first so a second copy is announced again.
+    said.textContent = '';
+    requestAnimationFrame(() => { said.textContent = ok ? 'Copied' : 'Couldn\'t copy. The code is selected, copy it from there.'; });
     // Without a clipboard, select the code so a long press copies it.
     if (!ok) getSelection().selectAllChildren(text);
     clearTimeout(reset);
@@ -191,6 +196,7 @@ async function copyText(s) {
     t.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
     const was = document.activeElement;
     document.body.append(t);
+    t.focus({ preventScroll: true }); // else iOS scrolls to the field
     t.select();
     t.setSelectionRange(0, s.length); // iOS ignores select() alone
     let ok = false;
@@ -360,11 +366,11 @@ function render() {
       r.dataset.sig = sig;
       if (patch(r, was, it)) return;
       // Keep keyboard focus on the same button when a live bubble redraws.
-      const old = [...r.lastChild.querySelectorAll('button')];
+      const old = [...r.lastChild.querySelectorAll('button, a[href]')];
       const f = old.indexOf(document.activeElement);
       const b = bubble(it);
       r.lastChild.replaceWith(b);
-      if (f >= 0) b.querySelectorAll('button')[f]?.focus({ preventScroll: true });
+      if (f >= 0) b.querySelectorAll('button, a[href]')[f]?.focus({ preventScroll: true });
       return;
     }
     if (queue.includes(it.key) || typingKey === it.key) return;
@@ -523,16 +529,26 @@ async function saveKey(key) {
   } catch (x) { setErr('key', x); render(); }
 }
 
+// codeSeq changes when a code request starts and ends. A status poll that
+// overlapped one may carry the code from before it, so its code is ignored.
+let codeSeq = 0;
+
 async function getCode(phone) {
   setErr('code');
   S.phone = phone;
   S.wa = { ...S.wa, code: '' };
   S.codeLoading = true;
+  S.codeSeen = false;
+  codeSeq++;
   render();
   try {
     const d = await send('POST', 'api/whatsapp/code', { phone });
     if (d.code) S.wa = { ...S.wa, code: d.code };
-  } catch (x) { setErr('code', x); } finally { S.codeLoading = false; }
+    if (d.code) S.codeSeen = true;
+  } catch (x) { setErr('code', x); } finally {
+    S.codeLoading = false;
+    codeSeq++;
+  }
   render();
 }
 
@@ -598,6 +614,7 @@ const done = () => S.status === 'declined' || S.status === 'active';
 async function paintWhatsApp() {
   clearTimeout(waRetry);
   if (done()) return;
+  const seq = codeSeq;
   try {
     const r = await fetch('api/whatsapp', { cache: 'no-store' });
     if (r.status === 401) return toLogin();
@@ -605,8 +622,9 @@ async function paintWhatsApp() {
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     const was = !!(S.wa && S.wa.linked);
     if (done()) return;
-    // A poll during a code request still has the old code: keep it hidden.
-    S.wa = S.codeLoading ? { ...d, code: '' } : d;
+    // A poll that overlapped a code request keeps the code the request left.
+    S.wa = S.codeLoading || seq !== codeSeq ? { ...d, code: (S.wa && S.wa.code) || '' } : d;
+    if (S.wa.code) S.codeSeen = true;
     setErr('wa', d.error && !d.linked ? new Error(d.error) : null);
     if (!d.linked && !d.pairing) startLink();
     if (!d.linked && !waTimer) waTimer = setInterval(paintWhatsApp, 3000);

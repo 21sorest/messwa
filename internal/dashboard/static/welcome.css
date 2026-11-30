@@ -110,6 +110,7 @@ body.welcome { display: flex; flex-direction: column; min-height: 100dvh; }
   /* shrinks on narrow phones so the copy button stays inside the box */
   font: 700 clamp(15px, 4.8vw, 24px) ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: clamp(.5px, .5vw, 3px); color: var(--gold);
 }
+.pair-b::before { content: "-"; }
 .pair-copy {
   flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; cursor: pointer;
   background: transparent; border: 0; color: var(--gold); transition: background .15s, transform .1s;

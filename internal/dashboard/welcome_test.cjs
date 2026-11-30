@@ -66,10 +66,12 @@ test('the WhatsApp step asks for a number first, with a QR on request', () => {
 });
 
 test('a code that ran out says so, but not while a new one loads', () => {
-  const base = { keySet: true, phone: '+91 90000 00000', wa: { linked: false, pairing: true, code: '' } };
+  const base = { keySet: true, phone: '+91 90000 00000', codeSeen: true, wa: { linked: false, pairing: true, code: '' } };
   assert.equal(chatPlan(state(base)).items.at(-1).key, 'wa-code-gone');
   assert.equal(chatPlan(state({ ...base, codeLoading: true })).items.at(-1).key, 'wa-phone-a');
   assert.equal(chatPlan(state({ ...base, errors: { code: 'bad number' } })).items.at(-1).key, 'code-err');
+  // A rejected number, then QR and back, never had a code to run out.
+  assert.equal(chatPlan(state({ ...base, codeSeen: false })).items.at(-1).key, 'wa-phone-a');
 });
 
 test('before WhatsApp answers, the bot is typing', () => {
