@@ -128,7 +128,7 @@ func deliverQR(ctx context.Context, cfg *config.Config, log *slog.Logger, args [
 	s := &sale{
 		log: log, loc: cfg.Location(), date: *date, meal: *meal, end: slot.End, cfg: cfg,
 		image: data, testImage: *qr == "", imageHash: fmt.Sprintf("%x", sha256.Sum256(data)),
-		diagnostics: *diagnostics, assumeUnreadable: sell.AcceptUnreadablePayments, acceptImages: sell.AcceptPaymentImages,
+		diagnostics: *diagnostics, assumeUnreadable: sell.AcceptUnreadablePayments, assumeTruncated: sell.AcceptUnreadablePayments, acceptImages: sell.AcceptPaymentImages,
 		upi: sell.UPI, reader: screenshotReader(), payeeName: sell.PayeeName,
 	}
 	switch {

@@ -339,9 +339,9 @@ func (s *Store) ClaimTaskSale(ctx context.Context, taskID int64, d Delivery, p P
 	if !p.At.IsZero() {
 		paidAt = p.At.Unix()
 	}
-	r, err := tx.ExecContext(ctx, `INSERT INTO qr_deliveries(date,meal,peer,amount,image_hash,armed_at,state,payment_id,message_id,paid_at,buyer_name,mess,diet,extra,task_id)
- VALUES(?,?,?,?,?,?,'sending',?,?,?,?,?,?,?,?) ON CONFLICT(date,meal) DO NOTHING`,
-		d.Date, d.Meal, d.Peer, d.Amount, d.ImageHash, d.ArmedAt.Unix(), p.ID, messageID, paidAt, p.BuyerName, d.Mess, d.Diet, d.Extra, taskID)
+	r, err := tx.ExecContext(ctx, `INSERT INTO qr_deliveries(date,meal,peer,amount,image_hash,armed_at,state,payment_id,message_id,paid_at,buyer_name,mess,diet,extra,task_id,payment_kind)
+ VALUES(?,?,?,?,?,?,'sending',?,?,?,?,?,?,?,?,?) ON CONFLICT(date,meal) DO NOTHING`,
+		d.Date, d.Meal, d.Peer, d.Amount, d.ImageHash, d.ArmedAt.Unix(), p.ID, messageID, paidAt, p.BuyerName, d.Mess, d.Diet, d.Extra, taskID, p.Kind)
 	if err != nil {
 		return false, err
 	}

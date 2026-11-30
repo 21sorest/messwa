@@ -160,8 +160,15 @@ type sale struct {
 	image     []byte
 	testImage bool
 
-	diagnostics      bool
+	diagnostics bool
+	// assumeUnreadable counts a payment screenshot the reader can't read
+	// as the agreed price. See [sell] accept_unreadable_payments.
 	assumeUnreadable bool
+	// assumeTruncated counts a WhatsApp Pay message whose amount stays
+	// unreadable after recovery as the agreed price: on with [sell]
+	// accept_unreadable_payments, and always on autopilot. The sale is
+	// marked store.PaidUnreadable so Home asks you to check your UPI app.
+	assumeTruncated bool
 	// acceptImages counts an image from the buyer whose turn it is as
 	// their payment, once they have the payment prompt. Nothing about the
 	// image is checked. See [sell] accept_payment_images.
@@ -505,6 +512,9 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 		}
 		id := s.conn.GenerateMessageID()
 		paid := store.Payment{ID: e.Info.ID, At: e.Info.Timestamp, BuyerName: e.Info.PushName}
+		if amountMissing && !image {
+			paid.Kind = store.PaidUnreadable
+		}
 		if image {
 			paid.Kind = store.PaidByImage
 			if paidPaise > 0 {
@@ -770,7 +780,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 					if recoveryCtx.Err() != nil || attempted || !time.Now().Before(s.end) {
 						return
 					}
-					if s.assumeUnreadable {
+					if s.assumeTruncated {
 						finish(e, true, "", false)
 						return
 					}
@@ -935,8 +945,11 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 
 // paidBy names a payment kind for the log.
 func paidBy(kind string) string {
-	if kind == store.PaidByImage {
+	switch kind {
+	case store.PaidByImage:
 		return "image (not verified)"
+	case store.PaidUnreadable:
+		return "WhatsApp Pay with no readable amount (not verified)"
 	}
 	return "WhatsApp Pay"
 }

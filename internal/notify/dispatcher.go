@@ -742,7 +742,7 @@ func itemEligible(
 	triedSeq map[string]uint64,
 	now time.Time,
 ) bool {
-	if !cfg.Alerts.AllowsKind(it.Kind) || !ch.SupportsKind(it.Kind) {
+	if !cfg.Alerts.AllowsKind(config.AlertKind(it.Kind)) || !ch.SupportsKind(it.Kind) {
 		return false
 	}
 	// Refunds always bypass quiet hours because money needs to be sent back.
@@ -779,6 +779,7 @@ func itemEligible(
 var kindPriority = map[string]int{
 	"refund":   0,
 	"delivery": 1,
+	"payment":  1,
 	"blocked":  2,
 	"schedule": 3,
 	"post":     4,

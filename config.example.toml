@@ -204,7 +204,8 @@ payee_name = ""
 # a payment with no amount or currency; the bot asks the phone for the full
 # message for up to 40 seconds first, and only then assumes. Anyone who can
 # make WhatsApp deliver such a message gets the QR without paying, so check
-# your UPI app after. Autopilot ignores it. On by default. Applies to group
+# your UPI app after. Autopilot always assumes, and Home shows a Check
+# payment card for the sale. On by default. Applies to group
 # offers, sell tasks and deliver-qr -peer; -assume-unreadable-payment
 # overrides it for one run.
 accept_unreadable_payments = true

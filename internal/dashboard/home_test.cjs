@@ -102,6 +102,11 @@ test('each kind of item gets its one fix', () => {
   assert.equal(odd.action.href, 'upi://pay?am=52.50&cu=INR&tn=messwa%20refund');
   assert.equal(H.cardSpec({ kind: 'refund', detail: 'x', task: 7 }).action.kind, 'sale');
   assert.equal(H.cardSpec({ kind: 'whatsapp' }).action.kind, 'relink');
+  const pay = H.cardSpec({ kind: 'payment', detail: "Kabir got the QR for ₹60, but WhatsApp didn't show how much they paid. Check your UPI app.", amount: 60, task: 7, phone: '+91 90000 00103' }, 'Dinner · today');
+  assert.equal(pay.title, 'Check you got ₹60');
+  assert.equal(pay.sub, 'from Kabir · Dinner · today');
+  assert.equal(pay.action.kind, 'sale');
+  assert.equal(pay.alt.href, 'https://wa.me/919000000103');
   assert.equal(H.cardSpec({ kind: 'post', task: 3, group: 'g@g.us' }).action.kind, 'retry');
   assert.equal(H.cardSpec({ kind: 'post', task: 3 }).action.kind, 'sale');
   assert.equal(H.cardSpec({ kind: 'delivery', task: 3 }).action.kind, 'sale');

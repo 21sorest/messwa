@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"messwa/internal/store"
 	"sort"
+	"strings"
 	"time"
 )
 
 // AttentionItem is one problem the seller has to act on. Kind is one of
-// delivery, refund, blocked, schedule, post, rule or whatsapp, so the dashboard
+// delivery, payment, refund, blocked, schedule, post, rule or whatsapp, so the dashboard
 // can tag and colour it without matching on Title.
 type AttentionItem struct {
 	ID         string `json:"id"`
@@ -24,15 +25,16 @@ type AttentionItem struct {
 	Resolvable bool   `json:"resolvable"`
 	// Rule is the recurring rule a rule item is about.
 	Rule int64 `json:"rule,omitempty"`
-	// Buyer is the key of the buyer a refund item is about, as the sale
+	// Buyer is the key of the buyer a refund or payment item is about, as the sale
 	// view's buyers carry it, so the dashboard opens that buyer's sheet.
 	Buyer string `json:"buyer,omitempty"`
 	// Group and GroupName identify the group a failed post item was for.
 	Group     string `json:"group,omitempty"`
 	GroupName string `json:"group_name,omitempty"`
-	// Amount is the refund due in rupees on a refund item.
+	// Amount is the refund due in rupees on a refund item, or the price
+	// assumed on a payment item.
 	Amount float64 `json:"amount,omitempty"`
-	// Phone is the buyer's phone on a refund item, when known.
+	// Phone is the buyer's phone on a refund or payment item, when known.
 	Phone string `json:"phone,omitempty"`
 }
 
@@ -55,6 +57,21 @@ func (s *Server) Attention(ctx context.Context, user int64) ([]AttentionItem, er
 	for _, d := range ds {
 		if d.State == "sending" {
 			add("delivery", "delivery:"+d.Date+d.Meal, "Check QR delivery", "They paid, but the QR may not have reached them. Ask before you resend it.", d.Date, d.Meal, d.TaskID, false, true)
+		}
+		// The QR went out for a WhatsApp Pay message with no amount; only
+		// your UPI app can say whether the money came.
+		if d.PaymentKind == store.PaidUnreadable && (d.State == "sending" || d.State == "sent") {
+			p := s.person(ctx, d.Peer, d.PeerAlt, d.BuyerName)
+			who := firstOf(p.Name, p.Phone, d.Peer)
+			n := len(out)
+			add("payment", "payment:"+d.Date+d.Meal, "Check payment",
+				fmt.Sprintf("%s got the QR for ₹%s, but WhatsApp didn't show how much they paid. Check your UPI app.", who, strings.TrimSuffix(d.Amount, ".00")),
+				d.Date, d.Meal, d.TaskID, false, true)
+			if len(out) > n {
+				out[n].Buyer = firstOf(p.Phone, d.Peer)
+				out[n].Amount = rupeesStr(d.Amount)
+				out[n].Phone = p.Phone
+			}
 		}
 	}
 	tasks, err := s.st.SellTasks(ctx, time.Time{})

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,11 +59,104 @@ func TestUnreadablePaymentSetting(t *testing.T) {
 					t.Fatalf("on: A got %q, task %s", got, task.State)
 				}
 				ds, err := f.st.Deliveries(ctx)
-				if err != nil || len(ds) != 1 || ds[0].State != "sent" || ds[0].Amount != "20.00" {
+				if err != nil || len(ds) != 1 || ds[0].State != "sent" || ds[0].Amount != "20.00" || ds[0].PaymentKind != store.PaidUnreadable {
 					t.Fatalf("ledger = %+v, %v", ds, err)
 				}
 			} else if len(got) != 3 || task.State != store.TaskActive {
 				t.Fatalf("off: A got %q, task %s", got, task.State)
+			}
+			cancel()
+			synctest.Wait()
+		})
+	}
+}
+
+// On autopilot nobody is there to check, so a WhatsApp Pay message with no
+// amount gets the QR once recovery gives up, even with the setting off.
+// The sale is marked unverified. Unreadable screenshots still don't count.
+func TestAutopilotUnreadablePaymentInTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		f.cfg.Sell.AcceptUnreadablePayments = false
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.manager(ctx)
+		id, _, err := m.StartNow(ctx, 0, f.date, "lunch", 20, 20, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "interested"))
+		synctest.Wait()
+		time.Sleep(time.Second)
+		f.conn.emit(blankPayment(buyerA, "pay-a"))
+		synctest.Wait()
+		time.Sleep(45 * time.Second)
+		synctest.Wait()
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		task := f.task(id)
+		if len(got) == 0 || got[len(got)-1] != "[QR]" || task.State != store.TaskSold {
+			t.Fatalf("A got %q, task %s", got, task.State)
+		}
+		if !strings.Contains(task.Detail, "NOT verified") {
+			t.Fatalf("detail = %q", task.Detail)
+		}
+		ds, err := f.st.Deliveries(ctx)
+		if err != nil || len(ds) != 1 || ds[0].PaymentKind != store.PaidUnreadable {
+			t.Fatalf("ledger = %+v, %v", ds, err)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// The 30 Nov dinner: the bot quoted ₹60 and the buyer paid straight away,
+// before agreeing, so the payment came outside a turn with no amount. On
+// autopilot the buyer gets the QR at the bot's ask and the sale is marked
+// unverified. Without autopilot, and with the setting off, they still
+// need you.
+func TestUnreadablePaymentBeforeTurn(t *testing.T) {
+	for _, autopilot := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "data.db")
+		synctest.Test(t, func(t *testing.T) {
+			f := newSellFixture(t, path)
+			f.cfg.Sell.AcceptUnreadablePayments = false
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			m := f.negotiatingManager(ctx, 50)
+			id, _, err := m.StartNow(ctx, 0, f.date, "lunch", 30, 60, autopilot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			f.conn.emit(f.reply(buyerA, "price"))
+			f.conn.emit(f.reply(buyerB, "price?"))
+			settle()
+			f.conn.emit(blankPayment(buyerA, "pay-a"))
+			synctest.Wait()
+			toA := texts(sentTo(f.conn.messages(), buyerA))
+			task := f.task(id)
+			if !autopilot {
+				if b := buyerState(t, f, id, buyerA); b.State != store.BuyerParked || toA[len(toA)-1] == "[QR]" || task.State != store.TaskActive {
+					t.Fatalf("manual: A = %+v, got %q, task %s", b, toA, task.State)
+				}
+				cancel()
+				synctest.Wait()
+				return
+			}
+			if len(toA) != 2 || toA[1] != "[QR]" || task.State != store.TaskSold {
+				t.Fatalf("autopilot: A got %q, task %s (%s)", toA, task.State, task.Detail)
+			}
+			if !strings.Contains(task.Detail, "NOT verified") {
+				t.Fatalf("detail = %q", task.Detail)
+			}
+			ds, err := f.st.Deliveries(ctx)
+			if err != nil || len(ds) != 1 || ds[0].Amount != "60.00" || ds[0].PaymentKind != store.PaidUnreadable {
+				t.Fatalf("ledger = %+v, %v", ds, err)
+			}
+			if toB := texts(sentTo(f.conn.messages(), buyerB)); toB[len(toB)-1] != "sold sorry" {
+				t.Fatalf("B got %q", toB)
 			}
 			cancel()
 			synctest.Wait()

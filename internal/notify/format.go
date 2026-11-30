@@ -143,6 +143,15 @@ func formatItemLine(it Item) string {
 			return head + ": " + detail
 		}
 		return head
+	case "payment":
+		head := "Check payment"
+		if meal != "" {
+			head = "Check " + meal + " payment"
+		}
+		if detail != "" {
+			return head + ": " + detail
+		}
+		return head
 	case "rule":
 		head := "Recurring rule needs a look"
 		if detail != "" {

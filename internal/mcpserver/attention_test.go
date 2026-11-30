@@ -160,3 +160,47 @@ func TestAttentionPostGroupAndRefundFields(t *testing.T) {
 		t.Fatalf("lid refund item: %+v", refund)
 	}
 }
+
+// A QR sent for a WhatsApp Pay message with no amount asks you to check
+// your UPI app, and the alert rides on the QR checks switch.
+func TestAttentionUnreadablePayment(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "pay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := New(config.Default(), st, nil)
+	now := time.Now()
+	id, err := st.CreateSellTask(ctx, store.SellTask{Date: "2026-11-30", Meal: "dinner", MinPaise: 4500, MaxPaise: 6000, CreatedAt: now, EndsAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := "918888888888@s.whatsapp.net"
+	d := store.Delivery{Date: "2026-11-30", Meal: "dinner", Peer: peer, Amount: "60.00", ImageHash: "h", ArmedAt: now}
+	ok, err := st.ClaimTaskSale(ctx, id, d, store.Payment{ID: "pay", At: now, Kind: store.PaidUnreadable}, "out")
+	if err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if err = st.FinishDelivery(ctx, d, "out"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.Attention(ctx, 1)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items = %+v, %v", items, err)
+	}
+	it := items[0]
+	if it.Kind != "payment" || it.Amount != 60 || it.Phone != "+918888888888" || it.Task != id ||
+		it.Detail != "+918888888888 got the QR for ₹60, but WhatsApp didn't show how much they paid. Check your UPI app." {
+		t.Fatalf("item = %+v", it)
+	}
+	if !config.Default().Alerts.AllowsKind(config.AlertKind(it.Kind)) {
+		t.Fatal("payment checks don't alert by default")
+	}
+	if err = s.ResolveAttention(ctx, 1, it.ID, it.Kind); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ = s.Attention(ctx, 1); len(items) != 0 {
+		t.Fatalf("still shown after resolving: %+v", items)
+	}
+}
