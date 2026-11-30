@@ -22,15 +22,16 @@ type settingsGroup struct {
 // the page overrides. Restart lists keys saved with a value run won't use
 // until it restarts.
 type settingsState struct {
-	Values           map[string]any  `json:"values"`
-	Defaults         map[string]any  `json:"defaults"`
-	Saved            []string        `json:"saved"`
-	Restart          []string        `json:"restart"`
-	Groups           []settingsGroup `json:"groups"`
-	Meals            []string        `json:"meals"`
-	Messes           []string        `json:"messes"`
-	Wording          wordingInfo     `json:"wording"`
-	ReadsScreenshots bool            `json:"reads_screenshots"`
+	Values               map[string]any  `json:"values"`
+	Defaults             map[string]any  `json:"defaults"`
+	Saved                []string        `json:"saved"`
+	Restart              []string        `json:"restart"`
+	Groups               []settingsGroup `json:"groups"`
+	Meals                []string        `json:"meals"`
+	Messes               []string        `json:"messes"`
+	Wording              wordingInfo     `json:"wording"`
+	ReadsScreenshots     bool            `json:"reads_screenshots"`
+	AcceptsPaymentImages bool            `json:"accepts_payment_images"`
 }
 
 // mealTimesKey is the meal windows on the settings page. Unlike the keys
@@ -97,15 +98,16 @@ func settingsRoutes(mux *http.ServeMux, cfg *config.Config, srv *mcpserver.Serve
 		}
 		live := cfg.Live()
 		out := settingsState{
-			Values:           only(perUserSetting, live.Values()),
-			Defaults:         only(perUserSetting, cfg.File().Values()),
-			Saved:            []string{},
-			Restart:          []string{},
-			Groups:           []settingsGroup{},
-			Meals:            []string{},
-			Messes:           []string{},
-			Wording:          newWordingInfo(),
-			ReadsScreenshots: readsScreenshots,
+			Values:               only(perUserSetting, live.Values()),
+			Defaults:             only(perUserSetting, cfg.File().Values()),
+			Saved:                []string{},
+			Restart:              []string{},
+			Groups:               []settingsGroup{},
+			Meals:                []string{},
+			Messes:               []string{},
+			Wording:              newWordingInfo(),
+			ReadsScreenshots:     readsScreenshots,
+			AcceptsPaymentImages: live.Sell.AcceptPaymentImages,
 		}
 		for _, k := range config.SettingKeys() {
 			if !perUserSetting(k) {

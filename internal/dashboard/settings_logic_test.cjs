@@ -24,8 +24,8 @@ test('trust patch round-trips every stop', () => {
   assert.deepEqual(L.trustPatch(2, ' Asha '), flags(false, 'Asha'));
   // Stop 2 without a name falls back to stop 1 until one is typed.
   assert.equal(L.trustStop(L.trustPatch(2, '')), 1);
-  // The slider never touches whether screenshots count.
-  assert.ok(!('sell.accept_payment_images' in L.trustPatch(2, 'x')));
+  // The slider never touches WhatsApp Pay notices with no amount.
+  assert.ok(!('sell.accept_truncated_payments' in L.trustPatch(0, 'x')));
 });
 
 test('list_at snaps to 5 minutes inside its range', () => {

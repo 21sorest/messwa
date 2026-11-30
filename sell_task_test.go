@@ -260,6 +260,10 @@ func newSellFixture(t *testing.T, path string) *sellFixture {
 	// Most negotiation tests were written against smart haggle; the ones
 	// for plain haggling turn it off.
 	cfg.Sell.SmartHaggle = true
+	// Most tests were written when screenshots didn't count by default;
+	// config.toml can still turn them off, and the ones about screenshots
+	// turn them on.
+	cfg.Sell.AcceptPaymentImages = false
 	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)

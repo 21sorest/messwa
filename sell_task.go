@@ -1084,6 +1084,9 @@ func (m *sellManager) runTask(ctx context.Context, t store.SellTask, s *sale, rt
 	s.upi = settings.UPI
 	s.reader, s.payeeName = screenshotReader(), settings.PayeeName
 	s.assumeUnreadable = settings.AcceptUnreadablePayments && !t.Autopilot
+	// A shortened WhatsApp Pay copy is usually a real payment, so it
+	// counts on autopilot too.
+	s.assumeTruncated = settings.AcceptTruncatedPayments
 	queue := newOfferQueue()
 	rt.queue.Store(queue)
 	s.joined = queue

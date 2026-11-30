@@ -116,9 +116,9 @@ func TestSellTaskTakesPaymentImage(t *testing.T) {
 	})
 }
 
-// TestPaymentImageOffByDefault keeps today's behaviour: an image is not a
-// payment. The buyer hears once that screenshots don't count.
-func TestPaymentImageOffByDefault(t *testing.T) {
+// TestPaymentImageOff is accept_payment_images = false in config.toml: an
+// image is not a payment. The buyer hears once that screenshots don't count.
+func TestPaymentImageOff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	synctest.Test(t, func(t *testing.T) {
 		f := newSellFixture(t, path)

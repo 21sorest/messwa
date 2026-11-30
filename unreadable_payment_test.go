@@ -24,15 +24,17 @@ func blankPayment(buyer types.JID, id string) *events.Message {
 }
 
 // TestUnreadablePaymentSetting is the 17 Nov case: the buyer pays with
-// WhatsApp Pay and the linked device gets a payment with no amount. Off,
-// the QR stays put after recovery; on, the QR goes out at the agreed price
-// once recovery gives up.
+// WhatsApp Pay and the linked device gets a payment with no amount. With
+// [sell] accept_truncated_payments off, the QR stays put after recovery;
+// on, the QR goes out at the agreed price once recovery gives up. The
+// screenshot switch (accept_unreadable_payments) plays no part.
 func TestUnreadablePaymentSetting(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		path := filepath.Join(t.TempDir(), "data.db")
 		synctest.Test(t, func(t *testing.T) {
 			f := newSellFixture(t, path)
-			f.cfg.Sell.AcceptUnreadablePayments = on
+			f.cfg.Sell.AcceptTruncatedPayments = on
+			f.cfg.Sell.AcceptUnreadablePayments = !on
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			m := f.manager(ctx)
@@ -68,4 +70,37 @@ func TestUnreadablePaymentSetting(t *testing.T) {
 			synctest.Wait()
 		})
 	}
+}
+
+// Autopilot keeps accept_truncated_payments: a shortened WhatsApp Pay copy
+// still gets the QR once recovery gives up.
+func TestTruncatedPaymentOnAutopilot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.manager(ctx)
+		id, _, err := m.StartNow(ctx, 0, f.date, "lunch", 20, 20, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.task(id).Autopilot {
+			t.Fatal("task not on autopilot")
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "interested"))
+		synctest.Wait()
+		time.Sleep(time.Second)
+		f.conn.emit(blankPayment(buyerA, "pay-a"))
+		synctest.Wait()
+		time.Sleep(45 * time.Second)
+		synctest.Wait()
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		if len(got) == 0 || got[len(got)-1] != "[QR]" || f.task(id).State != store.TaskSold {
+			t.Fatalf("A got %q, task %s", got, f.task(id).State)
+		}
+		cancel()
+		synctest.Wait()
+	})
 }

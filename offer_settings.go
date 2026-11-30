@@ -36,10 +36,13 @@ type sellSettings struct {
 	// PayeeName is your banking name, which a read payment screenshot must
 	// show; see sale.payeeName.
 	PayeeName string
-	// AcceptUnreadablePayments counts a WhatsApp Pay payment whose amount
-	// stays unreadable after recovery as the agreed price; see
-	// sale.assumeUnreadable.
+	// AcceptUnreadablePayments counts a payment screenshot the bot
+	// couldn't read as the agreed price; see sale.assumeUnreadable.
 	AcceptUnreadablePayments bool
+	// AcceptTruncatedPayments counts a WhatsApp Pay payment whose amount
+	// stays unreadable after recovery as the agreed price; see
+	// sale.assumeTruncated.
+	AcceptTruncatedPayments bool
 }
 
 // sellFlags are the deliver-qr flags that override [sell] for one run. A
@@ -90,8 +93,8 @@ func addSellFlags(fs *flag.FlagSet) func() sellFlags {
 	messages := fs.Int("repost-messages", 0, "repost once this many messages came in after a copy; 0 turns this off (overrides [sell] repost_messages)")
 	listings := fs.Int("repost-listings", 0, "repost once this many other sellers listed the same meal at the same mess after a copy; 0 turns this off (overrides [sell] repost_listings)")
 	maxReposts := fs.Int("max-reposts", 0, "most fresh copies per group (overrides [sell] max_reposts)")
-	images := fs.Bool("accept-payment-images", false, "count an image from the paying buyer, sent after the payment prompt, as their payment; nothing verifies it (overrides [sell] accept_payment_images)")
-	unreadable := fs.Bool("assume-unreadable-payment", false, "send the QR when a WhatsApp Pay payment's amount stays unreadable after recovery, assuming the agreed price (overrides [sell] accept_unreadable_payments)")
+	images := fs.Bool("accept-payment-images", true, "count an image from the paying buyer, sent after the payment prompt, as their payment; nothing verifies it (overrides [sell] accept_payment_images)")
+	unreadable := fs.Bool("assume-unreadable-payment", true, "send the QR when a WhatsApp Pay payment's amount stays unreadable after recovery, assuming the agreed price (overrides [sell] accept_truncated_payments)")
 	return func() sellFlags {
 		f := sellFlags{groups: groups}
 		fs.Visit(func(fl *flag.Flag) {
@@ -141,6 +144,7 @@ func resolveSellSettings(cfg *config.Config, f sellFlags) (sellSettings, error) 
 		UPI:                      cfg.Sell.UPI,
 		PayeeName:                cfg.Sell.PayeeName,
 		AcceptUnreadablePayments: cfg.Sell.AcceptUnreadablePayments,
+		AcceptTruncatedPayments:  cfg.Sell.AcceptTruncatedPayments,
 	}
 	firstN := func(n int, name string) ([]string, error) {
 		if n < 1 || n > len(cfg.Groups) {
@@ -192,7 +196,7 @@ func resolveSellSettings(cfg *config.Config, f sellFlags) (sellSettings, error) 
 		s.AcceptPaymentImages = *f.paymentImages
 	}
 	if f.unreadable != nil {
-		s.AcceptUnreadablePayments = *f.unreadable
+		s.AcceptTruncatedPayments = *f.unreadable
 	}
 	if f.buyers != nil {
 		if s.Buyers, err = config.ParseBuyers(*f.buyers); err != nil {

@@ -296,6 +296,35 @@ func TestScreenshotUnreadable(t *testing.T) {
 	}
 }
 
+// Autopilot ignores accept_unreadable_payments: a screenshot the reader
+// couldn't read never gets the QR on autopilot.
+func TestScreenshotUnreadableIgnoredOnAutopilot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, _ := screenshotFixture(t, nil, map[string]error{"blur": errors.New("503 overloaded")})
+		f.cfg.Sell.AcceptUnreadablePayments = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.manager(ctx)
+		id, _, err := m.StartNow(ctx, 0, f.date, "lunch", 35, 35, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.task(id).Autopilot {
+			t.Fatal("task not on autopilot")
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "interested"))
+		synctest.Wait()
+		f.shot(buyerA, "blur")
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		if len(got) == 0 || got[len(got)-1] == "[QR]" || f.task(id).State == store.TaskSold {
+			t.Fatalf("autopilot sent QR on unreadable screenshot: got %q, state %s", got, f.task(id).State)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestCoveredPrice(t *testing.T) {
 	for _, c := range []struct {
 		paid   int64

@@ -117,10 +117,9 @@ main { display: flex; flex-direction: column; min-height: 0; background: var(--w
     <section class="ctl">
       <label class="f" for="upi">Seller's UPI ID</label>
       <div class="row">
-        <input class="upi" id="upi" type="text" placeholder="name@okaxis (empty: WhatsApp Pay only)" spellcheck="false" autocomplete="off">
+        <input class="upi" id="upi" type="text" placeholder="name@okaxis (empty: no UPI QR)" spellcheck="false" autocomplete="off">
         <button class="btn ghost" id="saveSettings" type="button">Save</button>
       </div>
-      <label class="check"><input type="checkbox" id="images"> Screenshot counts as paid</label>
       <div class="hint" id="settingsNote"></div>
       <label class="f" for="clockAt">Pretend it's</label>
       <div class="row">
@@ -211,12 +210,10 @@ function preview(m) {
 }
 
 function renderSide() {
-  $('upi').placeholder = 'name@okaxis (empty: WhatsApp Pay only)';
   if (document.activeElement !== $('upi') && !$('upi').dataset.dirty) $('upi').value = S.upi;
-  if (!$('images').dataset.dirty) $('images').checked = S.images;
-  $('settingsNote').textContent = S.upi && S.images
-    ? `Buyers who agree get a UPI QR for the price, paying ${S.upi}.`
-    : S.upi ? 'Turn screenshots on too, or the bot sticks to WhatsApp Pay.' : 'No UPI ID: the bot asks for WhatsApp Pay.';
+  $('settingsNote').textContent = S.upi
+    ? `Buyers who agree get a UPI QR for the price, paying ${S.upi}. Screenshots and WhatsApp Pay both count.`
+    : 'No UPI ID: no QR, but screenshots and WhatsApp Pay both count.';
   $('clockNote').textContent = S.pretend
     ? `It's ${S.clock} here (pretend, still ticking). Meal windows follow this clock.`
     : `It's ${S.clock} here (real time).`;
@@ -370,12 +367,10 @@ async function poll() {
 $('back').onclick = () => { chat = null; shownVersion = -1; apply(S); };
 $('unquote').onclick = () => { quote[chat] = false; renderChat(); };
 $('upi').oninput = () => { $('upi').dataset.dirty = '1'; };
-$('images').onchange = () => { $('images').dataset.dirty = '1'; };
 $('saveSettings').onclick = async () => {
   try {
-    const d = await api('api/settings', { upi: $('upi').value.trim(), images: $('images').checked });
+    const d = await api('api/settings', { upi: $('upi').value.trim() });
     delete $('upi').dataset.dirty;
-    delete $('images').dataset.dirty;
     $('upi').value = d.upi;
     apply(d);
     toast('Saved. New sales use these.');
@@ -383,7 +378,7 @@ $('saveSettings').onclick = async () => {
 };
 $('start').onclick = async () => {
   try {
-    if ($('upi').dataset.dirty || $('images').dataset.dirty) await $('saveSettings').onclick();
+    if ($('upi').dataset.dirty) await $('saveSettings').onclick();
     apply(await api('api/start', { meal: $('meal').value, min: +$('min').value, max: +$('max').value }));
     open(S.group);
   } catch (x) { toast(x.message); }

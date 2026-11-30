@@ -22,7 +22,7 @@ func TestAccountConfigKeepsLegacySessionAndIsolatesNewDefaults(t *testing.T) {
 	cfg := config.Default()
 	cfg.StateDir = t.TempDir()
 	cfg.MCP.SellTasks = true
-	cfg.Sell.AcceptPaymentImages = true
+	cfg.Sell.AcceptPaymentImages = false
 	st, err := store.Open(cfg.DataDB())
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestAccountConfigKeepsLegacySessionAndIsolatesNewDefaults(t *testing.T) {
 	if raw, err := os.ReadFile(a.SessionDB()); err != nil || string(raw) != "legacy session keys" {
 		t.Fatal("legacy keys changed")
 	}
-	if b.StateDir != filepath.Join(cfg.StateDir, "user-2") || b.Sell.AcceptPaymentImages || b.MCP.SellTasks {
+	if b.StateDir != filepath.Join(cfg.StateDir, "user-2") || !b.Sell.AcceptPaymentImages || b.MCP.SellTasks {
 		t.Fatalf("new account inherited private defaults: %+v", b)
 	}
 	if _, err := a.Update(config.Settings{"sell.accept_plain_dms": []byte("true")}); err != nil {

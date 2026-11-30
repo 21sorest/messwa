@@ -186,8 +186,10 @@ max_reposts = 20
 # checks what the image shows: a screenshot proves nothing, anyone can fake
 # one, and the QR can't be taken back. Check your UPI app after each such
 # sale; the log, sell_task_status and the sales page mark it unverified.
-# Off by default. Applies to group offers, sell tasks and deliver-qr -peer.
-accept_payment_images = false
+# On by default, and the settings page has no switch for it: false here
+# turns it off for everyone. Applies to group offers, sell tasks and
+# deliver-qr -peer.
+accept_payment_images = true
 # Your UPI ID, such as "name@okaxis". With accept_payment_images on, the pay
 # message comes with a UPI QR that pays it exactly the agreed price, and asks
 # for the screenshot. Empty sends no QR. The settings page can also read it
@@ -199,15 +201,20 @@ upi = ""
 # add up to the price. Empty checks only the amount. See "Reading the
 # screenshot" in the README.
 payee_name = ""
+# Count a payment screenshot the bot couldn't read (GEMINI_API_KEY set but
+# the read failed or timed out) as a payment of the agreed price. This is
+# Trust everything on the settings page's screenshot checks slider.
+# Autopilot ignores it. Off by default (Check screenshots).
+accept_unreadable_payments = false
 # Count a WhatsApp Pay message from the paying buyer whose amount stays
 # unreadable as a payment of the agreed price. Linked devices sometimes get
 # a payment with no amount or currency; the bot asks the phone for the full
 # message for up to 40 seconds first, and only then assumes. Anyone who can
 # make WhatsApp deliver such a message gets the QR without paying, so check
-# your UPI app after. Autopilot ignores it. On by default. Applies to group
-# offers, sell tasks and deliver-qr -peer; -assume-unreadable-payment
-# overrides it for one run.
-accept_unreadable_payments = true
+# your UPI app after. On by default, autopilot included; the settings page
+# has it under Advanced. Applies to group offers, sell tasks and deliver-qr
+# -peer; -assume-unreadable-payment overrides it for one run.
+accept_truncated_payments = true
 # Smart haggle: a negotiating sell task holds out for the meal's usual price
 # (the median ask at that mess) and only comes down toward min_price in the
 # meal's last 2 hours, staying at the usual price while more than two buyers
