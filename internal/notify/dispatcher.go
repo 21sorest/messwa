@@ -32,7 +32,10 @@ const (
 	// without waiting for a batch window.
 	NoBatch = -1
 
-	maxFailedAttempts = 3
+	// MaxFailedAttempts is how many failed sends an alert or notice tries
+	// before giving up.
+	MaxFailedAttempts = 3
+	maxFailedAttempts = MaxFailedAttempts
 	sendTimeout       = 30 * time.Second
 	commitTimeout     = 2 * time.Second
 )

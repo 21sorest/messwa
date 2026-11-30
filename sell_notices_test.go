@@ -237,6 +237,21 @@ func TestSellNoticesReminders(t *testing.T) {
 		t.Fatalf("at RetryAfter expected refresh before retry, calls=%d", finder.calls)
 	}
 
+	// Once a failed reminder exhausts MaxFailedAttempts, it stops forcing refreshes
+	// and falls back to the 10m cache.
+	for i := 1; i < notify.MaxFailedAttempts; i++ {
+		if err := st.RecordAlertOutcome(ctx, 1, notify.ChannelWebPush, []string{got[0].ID}, store.AlertFailed, "503", now.Add(time.Minute), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(reminderRecheckSoon + time.Second) // past RetryAfter and 3m, within 10m
+	if _, err := sn.Notices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if finder.calls != 3 {
+		t.Fatalf("exhausted failed reminder still forced refresh, calls=%d", finder.calls)
+	}
+
 	// Once AlertSent, recheck cadence drops to reminderRecheck (10m).
 	if err := st.RecordAlertOutcome(ctx, 1, notify.ChannelWebPush, []string{got[0].ID}, store.AlertSent, "", time.Time{}, now); err != nil {
 		t.Fatal(err)

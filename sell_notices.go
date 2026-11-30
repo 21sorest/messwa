@@ -238,10 +238,11 @@ func (s *sellNotices) deliveryState(ctx context.Context, found []notify.Reminder
 	}
 	for _, id := range ids {
 		rec, ok := got[id]
-		if !ok || rec.Status != store.AlertSent {
+		exhausted := ok && rec.Status == store.AlertFailed && rec.Attempts >= notify.MaxFailedAttempts
+		if (!ok || rec.Status != store.AlertSent) && !exhausted {
 			unsent = true
 		}
-		if ok && rec.Status == store.AlertFailed && (rec.RetryAfter.IsZero() || !now.Before(rec.RetryAfter)) {
+		if ok && rec.Status == store.AlertFailed && rec.Attempts < notify.MaxFailedAttempts && (rec.RetryAfter.IsZero() || !now.Before(rec.RetryAfter)) {
 			retryDue = true
 		}
 	}
