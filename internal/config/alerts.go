@@ -18,11 +18,15 @@ var ValidAlertKinds = []string{
 	"post",
 	"rule",
 	"whatsapp",
+	"sell_reminder",
+	"sold",
 }
 
-// DefaultAlertKinds are the kinds alerted on by default: the urgent ones.
-// "whatsapp" (link offline) only goes out by Web Push, since the WhatsApp
-// channel can't send over a dead link.
+// DefaultAlertKinds are the kinds alerted on by default: the urgent ones,
+// plus sell reminders and sales. "whatsapp" (link offline) only goes out by
+// Web Push, since the WhatsApp channel can't send over a dead link.
+// "sell_reminder" and "sold" are Web Push only too; they aren't attention
+// items.
 var DefaultAlertKinds = []string{
 	"refund",
 	"blocked",
@@ -30,6 +34,8 @@ var DefaultAlertKinds = []string{
 	"delivery",
 	"post",
 	"whatsapp",
+	"sell_reminder",
+	"sold",
 }
 
 // MinAlertsPerHour and MaxAlertsPerHour bound alerts.max_per_hour.

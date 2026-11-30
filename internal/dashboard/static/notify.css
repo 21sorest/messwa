@@ -68,6 +68,7 @@ img.ntf-app { padding: 2px; background: #1b1405; }
 .ntf > .h:first-child { margin-top: 0; }
 .ntf-kind { --c: var(--egg); cursor: pointer; color: var(--muted); transition: background .12s, border-color .12s, color .12s; }
 .ntf-kind.red { --c: #ff6b5b; }
+.ntf-kind.green { --c: var(--veg); }
 .ntf-kind::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--dim); transition: background .12s; }
 .ntf-kind[aria-pressed="true"] { color: var(--text); border-color: color-mix(in srgb, var(--c) 45%, transparent); background: color-mix(in srgb, var(--c) 8%, var(--slot)); }
 .ntf-kind[aria-pressed="true"]::before { background: var(--c); }

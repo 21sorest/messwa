@@ -282,6 +282,29 @@ func (s *Store) Deliveries(ctx context.Context) ([]DeliveryRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanDeliveries(rows)
+}
+
+// SentDeliveriesSince returns bot-delivered sales (state='sent', sent_at >= since)
+// excluding manual sales recorded outside the bot's own payment flow.
+func (s *Store) SentDeliveriesSince(ctx context.Context, since time.Time) ([]DeliveryRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT d.date,d.meal,d.peer,d.amount,d.state,d.mess,d.diet,d.extra,
+ CASE WHEN d.buyer_name != '' THEN d.buyer_name ELSE coalesce((SELECT p.push_name FROM dm_peers p WHERE d.peer IN (p.jid, p.alt) AND p.push_name != '' LIMIT 1), '') END,
+ coalesce((SELECT CASE WHEN p.jid = d.peer THEN p.alt ELSE p.jid END FROM dm_peers p WHERE d.peer IN (p.jid, p.alt) LIMIT 1), ''),
+ d.armed_at, coalesce(d.offer_at,0), coalesce(d.paid_at,0), coalesce(d.sent_at,0), d.payment_kind, coalesce(d.task_id,0)
+ FROM qr_deliveries d
+ WHERE d.state='sent' AND d.sent_at >= ?
+   AND d.image_hash != 'manual'
+   AND coalesce(d.payment_id, '') != ''
+   AND d.payment_kind NOT IN (?, ?)
+ ORDER BY d.sent_at, d.date, d.meal`, since.Unix(), PaidManual, PaidOther)
+	if err != nil {
+		return nil, err
+	}
+	return scanDeliveries(rows)
+}
+
+func scanDeliveries(rows *sql.Rows) ([]DeliveryRecord, error) {
 	defer rows.Close()
 	unix := func(v int64) time.Time {
 		if v == 0 {

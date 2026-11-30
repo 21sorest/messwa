@@ -234,6 +234,7 @@ func (m *deviceAccounts) server(ctx context.Context, id int64) (*mcpserver.Serve
 				}
 				return attentionToNotifyItems(a.srv.Attention(ctx, id))
 			},
+			Notices: newSellNotices(id, a.srv, st, m.acc, accountLog).Notices,
 			BaseURL: func() string { return m.cfg.Dash.BaseURL() },
 			Log:     accountLog,
 			Now:     m.clock,

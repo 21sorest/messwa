@@ -4,12 +4,12 @@
 
 // nextPage is where to go after signing in, from this page's ?next= and
 // #hash. Only one of our own pages, never another site, and only an
-// #attn-<id> hash: a tapped push opens Home there, and the item should
-// survive a sign-in.
+// #attn-<id>, #sell=<date|meal> or #extras=<date|meal> hash: a tapped push
+// opens a page there, and that should survive a sign-in.
 function nextPage(search, hash) {
   const n = new URLSearchParams(search || '').get('next') || '';
   const page = /^[a-z][a-z-]*\.html$/.test(n) ? n : './';
-  const keep = /^#attn-[A-Za-z0-9%._~|-]{1,256}$/.test(hash || '') ? hash : '';
+  const keep = /^#(attn-|sell=|extras=)[A-Za-z0-9%._~|-]{1,256}$/.test(hash || '') ? hash : '';
   return page + keep;
 }
 if (typeof module !== 'undefined') module.exports = { nextPage };

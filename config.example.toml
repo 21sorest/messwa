@@ -77,10 +77,13 @@ listen = "127.0.0.1:8767"
 # so your phone may place them at the top of "Message Yourself" without a push
 # banner or sound.
 whatsapp = false
-# Which attention kinds trigger alerts. Valid kinds: refund, blocked, schedule,
-# delivery, post, rule, whatsapp. "whatsapp" (link offline) only goes out by
-# Web Push, since a dead WhatsApp link can't carry it.
-kinds = ["refund", "blocked", "schedule", "delivery", "post", "whatsapp"]
+# Which kinds trigger alerts. Valid kinds: refund, blocked, schedule,
+# delivery, post, rule, whatsapp, sell_reminder, sold. "whatsapp" (link
+# offline) only goes out by Web Push, since a dead WhatsApp link can't carry
+# it. "sell_reminder" (30 minutes before a registered meal nobody is selling,
+# while [sell] nudge is on) and "sold" (the bot sold a meal) are Web Push only
+# too, and don't count toward max_per_hour.
+kinds = ["refund", "blocked", "schedule", "delivery", "post", "whatsapp", "sell_reminder", "sold"]
 # Quiet hours in 24-hour HH:MM local time. Non-refund alerts wait until quiet
 # hours end; refunds always go through. Leave both empty to turn quiet hours off.
 quiet_start = "00:00"

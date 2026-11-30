@@ -15,7 +15,8 @@ const NOTIFY_KEYS = {
   quietTo: 'alerts.quiet_end',
 };
 
-// The attention kinds, with the colour the alerts list gives them.
+// The alert kinds, with the colour the alerts list gives them. The green
+// ones are news rather than attention items, and go by push only.
 const NOTIFY_KINDS = [
   ['refund', 'Refunds', 'red'],
   ['blocked', 'Blocked sales', 'red'],
@@ -24,6 +25,8 @@ const NOTIFY_KINDS = [
   ['delivery', 'QR checks', 'egg'],
   ['post', 'Not posted', 'egg'],
   ['rule', 'Rules', 'egg'],
+  ['sell_reminder', 'Sell reminders', 'green'],
+  ['sold', 'Sales', 'green'],
 ];
 
 // pushState says what the push switch can do on this device.
@@ -174,6 +177,8 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
     b.type = 'button';
     b.dataset.kind = k;
     if (k === 'whatsapp') b.title = 'Sent by push only, since WhatsApp is down';
+    if (k === 'sell_reminder') b.title = 'Push only: 30 minutes before a meal nobody is selling';
+    if (k === 'sold') b.title = 'Push only: when the bot sells a meal';
     kinds.append(b);
     return b;
   });

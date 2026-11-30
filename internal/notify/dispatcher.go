@@ -45,10 +45,13 @@ var failedBackoff = []time.Duration{
 
 // DispatcherConfig configures a per-user Dispatcher.
 type DispatcherConfig struct {
-	UserID       int64
-	Store        DeliveryStore
-	Config       func() *config.Config
-	Source       func(ctx context.Context) ([]Item, error)
+	UserID int64
+	Store  DeliveryStore
+	Config func() *config.Config
+	Source func(ctx context.Context) ([]Item, error)
+	// Notices, when set, lists standalone pushes such as sell reminders.
+	// Each Step sends the new ones; see stepNotices.
+	Notices      func(ctx context.Context) ([]Notice, error)
 	BaseURL      func() string
 	Log          *slog.Logger
 	Now          func() time.Time
@@ -74,6 +77,7 @@ type Dispatcher struct {
 	store        DeliveryStore
 	cfgFn        func() *config.Config
 	source       func(ctx context.Context) ([]Item, error)
+	notices      func(ctx context.Context) ([]Notice, error)
 	baseURL      func() string
 	log          *slog.Logger
 	now          func() time.Time
@@ -93,6 +97,9 @@ type Dispatcher struct {
 	unsavedSent     map[string][]unsavedSentBatch
 	whatsappIDs     map[string]bool
 	recapFn         WeeklyRecapFunc
+	// noticeSent is per channel: notice ID to 0 once sent, or onlineSeq+1
+	// when last found offline.
+	noticeSent map[string]map[string]uint64
 
 	// stepMu serializes Step and SendWeeklyRecap so concurrent wakes cannot
 	// double-send the same batch.
@@ -124,6 +131,7 @@ func NewDispatcher(c DispatcherConfig) *Dispatcher {
 		store:           c.Store,
 		cfgFn:           c.Config,
 		source:          c.Source,
+		notices:         c.Notices,
 		baseURL:         c.BaseURL,
 		log:             log,
 		now:             now,
@@ -137,6 +145,7 @@ func NewDispatcher(c DispatcherConfig) *Dispatcher {
 		sentMem:         map[string]map[string]bool{},
 		unsavedSent:     map[string][]unsavedSentBatch{},
 		whatsappIDs:     map[string]bool{whatsappDefaultItemID: true},
+		noticeSent:      map[string]map[string]uint64{},
 	}
 }
 
@@ -291,6 +300,15 @@ func (d *Dispatcher) Step(ctx context.Context) error {
 	d.stepMu.Lock()
 	defer d.stepMu.Unlock()
 
+	err := d.stepAttention(ctx)
+	if ctx.Err() == nil {
+		d.stepNotices(ctx, d.Channels(), d.now())
+	}
+	return err
+}
+
+// stepAttention dispatches attention items. d.stepMu must be held.
+func (d *Dispatcher) stepAttention(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
