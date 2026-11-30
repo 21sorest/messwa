@@ -199,3 +199,44 @@ func TestUnreadablePaymentWhileAnotherHolds(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+// A buyer who timed out on ₹40, which a lowered floor now meets, then pays
+// with no readable amount, is assumed to have paid their ₹40, the price a
+// readable payment would get the meal at, not the bot's older ask.
+func TestUnreadablePaymentAssumesEndedOffer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		f.cfg.Sell.AcceptUnreadablePayments = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.negotiatingManager(ctx, 50)
+		id, err := m.Start(ctx, 0, f.date, "lunch", 50, 60, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "40"))
+		settle()
+		time.Sleep(f.silence() + time.Second)
+		synctest.Wait()
+		if b := buyerState(t, f, id, buyerA); b.State != store.BuyerTimedOut {
+			t.Fatalf("A = %+v", b)
+		}
+		if err := m.SetPrices(ctx, id, 40, 60); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(blankPayment(buyerA, "pay-a"))
+		synctest.Wait()
+		if toA := texts(sentTo(f.conn.messages(), buyerA)); len(toA) == 0 || toA[len(toA)-1] != "[QR]" {
+			t.Fatalf("A got %q", toA)
+		}
+		ds, err := f.st.Deliveries(ctx)
+		if err != nil || len(ds) != 1 || ds[0].Amount != "40.00" || ds[0].PaymentKind != store.PaidUnreadable {
+			t.Fatalf("ledger = %+v, %v", ds, err)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}

@@ -212,7 +212,7 @@ type SellNeedsYouOut struct {
 	Why       string `json:"why"`
 	Ask       string `json:"ask,omitempty" jsonschema:"the bot's latest price to them, INR"`
 	LastOffer string `json:"last_offer,omitempty" jsonschema:"their latest offer, INR"`
-	Refund    string `json:"refund,omitempty" jsonschema:"a payment the bot could not honour, INR; send it back unless they get the meal"`
+	Refund    string `json:"refund,omitempty" jsonschema:"a payment the bot could not honour, INR, or unknown when WhatsApp didn't show the amount (check the UPI app); send it back unless they get the meal"`
 }
 
 type SellSaleOut struct {

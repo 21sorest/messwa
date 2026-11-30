@@ -99,7 +99,10 @@ func (s *Server) Attention(ctx context.Context, user int64) ([]AttentionItem, er
 		for _, b := range bs {
 			if b.Refund == store.RefundUnknown {
 				n := len(out)
-				add("refund", fmt.Sprintf("refund:%d:%s", t.ID, b.Peer), "Refund due", fmt.Sprintf("Send what they paid back to %s, unless they got the meal. WhatsApp didn't show the amount; check your UPI app.", s.attentionWho(ctx, b)), t.Date, t.Meal, t.ID, false, true)
+				// The ID leaves out the detail, which names the buyer, so a
+				// rename doesn't bring back a dismissed refund.
+				key := fmt.Sprintf("refund:%d:%s|unknown", t.ID, b.Peer)
+				addID(fmt.Sprintf("%x", sha256.Sum256([]byte(key))), "refund", "Refund due", fmt.Sprintf("Send what they paid back to %s, unless they got the meal. WhatsApp didn't show the amount; check your UPI app.", s.attentionWho(ctx, b)), t.Date, t.Meal, t.ID, false, true)
 				if len(out) > n {
 					p := s.person(ctx, b.Peer, b.Alt, "")
 					out[n].Buyer = firstOf(p.Phone, b.Peer)
