@@ -96,6 +96,9 @@ func accountConfig(ctx context.Context, cfg *config.Config, st *store.Store, id 
 	if dir != cfg.StateDir {
 		c.MCP.SellTasks = cfg.Live().MCP.NewUserSellTasks
 		c.Sell = config.Default().Sell
+		// accept_payment_images is no longer a per-user setting: keep
+		// config.toml's value so false turns screenshots off for everyone.
+		c.Sell.AcceptPaymentImages = cfg.File().Sell.AcceptPaymentImages
 		c.Sales = config.Sales{}
 		c.Alerts = config.Default().Alerts
 	}
