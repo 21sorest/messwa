@@ -178,7 +178,7 @@ func TestAttentionUnreadablePayment(t *testing.T) {
 	}
 	peer := "918888888888@s.whatsapp.net"
 	d := store.Delivery{Date: "2026-11-30", Meal: "dinner", Peer: peer, Amount: "60.00", ImageHash: "h", ArmedAt: now}
-	ok, err := st.ClaimTaskSale(ctx, id, d, store.Payment{ID: "pay", At: now, Kind: store.PaidUnreadable}, "out")
+	ok, err := st.ClaimTaskSale(ctx, id, d, store.Payment{ID: "pay", At: now, BuyerName: "Kabir", Kind: store.PaidUnreadable}, "out")
 	if err != nil || !ok {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
@@ -191,7 +191,7 @@ func TestAttentionUnreadablePayment(t *testing.T) {
 	}
 	it := items[0]
 	if it.Kind != "payment" || it.Amount != 60 || it.Phone != "+918888888888" || it.Task != id ||
-		it.Detail != "+918888888888 got the QR for ₹60, but WhatsApp didn't show how much they paid. Check your UPI app." {
+		it.Detail != "Kabir got the QR for ₹60, but WhatsApp didn't show how much they paid. Check your UPI app." {
 		t.Fatalf("item = %+v", it)
 	}
 	if !config.Default().Alerts.AllowsKind(config.AlertKind(it.Kind)) {
@@ -202,5 +202,34 @@ func TestAttentionUnreadablePayment(t *testing.T) {
 	}
 	if items, _ = s.Attention(ctx, 1); len(items) != 0 {
 		t.Fatalf("still shown after resolving: %+v", items)
+	}
+}
+
+// A refund for a payment with no readable amount asks you to send back
+// what they paid, without naming a sum.
+func TestAttentionUnknownRefund(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "unknown.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := New(config.Default(), st, nil)
+	now := time.Now()
+	id, err := st.CreateSellTask(ctx, store.SellTask{Date: "2026-11-30", Meal: "dinner", MinPaise: 4500, MaxPaise: 6000, CreatedAt: now, EndsAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := "918888888888@s.whatsapp.net"
+	if _, err = st.AddSellTaskBuyer(ctx, id, peer, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.RefundSellTaskBuyer(ctx, id, peer, store.RefundUnknown, "no amount"); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.Attention(ctx, 1)
+	if err != nil || len(items) != 1 || items[0].Kind != "refund" || items[0].Amount != 0 ||
+		items[0].Detail != "Send back to +918888888888 what they paid, unless they got the meal. WhatsApp didn't show the amount; check your UPI app." {
+		t.Fatalf("items = %+v, %v", items, err)
 	}
 }

@@ -61,8 +61,11 @@ func (s *Server) Attention(ctx context.Context, user int64) ([]AttentionItem, er
 		// The QR went out for a WhatsApp Pay message with no amount; only
 		// your UPI app can say whether the money came.
 		if d.PaymentKind == store.PaidUnreadable && (d.State == "sending" || d.State == "sent") {
-			p := s.person(ctx, d.Peer, d.PeerAlt, d.BuyerName)
-			who := firstOf(p.Name, p.Phone, d.Peer)
+			p := s.person(ctx, d.Peer, d.PeerAlt, "")
+			// The name stored with the payment, not the saved contact's:
+			// the detail feeds the item's ID, which must not change when
+			// you save or rename them, or a dismissed check comes back.
+			who := firstOf(d.BuyerName, p.Phone, d.Peer)
 			n := len(out)
 			add("payment", "payment:"+d.Date+d.Meal, "Check payment",
 				fmt.Sprintf("%s got the QR for ₹%s, but WhatsApp didn't show how much they paid. Check your UPI app.", who, strings.TrimSuffix(d.Amount, ".00")),
@@ -90,6 +93,9 @@ func (s *Server) Attention(ctx context.Context, user int64) ([]AttentionItem, er
 			return nil, err
 		}
 		for _, b := range bs {
+			if b.Refund == store.RefundUnknown {
+				add("refund", fmt.Sprintf("refund:%d:%s", t.ID, b.Peer), "Refund due", fmt.Sprintf("Send back to %s what they paid, unless they got the meal. WhatsApp didn't show the amount; check your UPI app.", s.attentionWho(ctx, b)), t.Date, t.Meal, t.ID, false, true)
+			}
 			if amt := rupeesStr(b.Refund); amt > 0 {
 				n := len(out)
 				add("refund", fmt.Sprintf("refund:%d:%s", t.ID, b.Peer), "Refund due", fmt.Sprintf("Send ₹%s back to %s, unless they got the meal.", b.Refund, s.attentionWho(ctx, b)), t.Date, t.Meal, t.ID, false, true)

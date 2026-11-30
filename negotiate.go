@@ -1223,10 +1223,20 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 			reason = fmt.Sprintf("paid INR %s but could not honour the sale (%v); refund them", amount, err)
 		}
 		n.log.Warn("payment outside a turn not honoured", "buyer", peer, "amount", amount, "err", err)
-		if rerr := n.m.st.RefundSellTaskBuyer(ctx, n.t.ID, peer.String(), amount, reason); rerr != nil {
+		// The assumed amount is only a guess at what they sent, so the
+		// refund is recorded without one: check your UPI app for it.
+		refund, owed := amount, paise(amount)
+		if kind == store.PaidUnreadable {
+			refund, owed = store.RefundUnknown, 0
+			reason = "sent a WhatsApp Pay payment with no readable amount while the meal was reserved for someone else; check your UPI app and refund what they sent"
+			if err != nil {
+				reason = fmt.Sprintf("sent a WhatsApp Pay payment with no readable amount but the sale could not be honoured (%v); check your UPI app and refund what they sent", err)
+			}
+		}
+		if rerr := n.m.st.RefundSellTaskBuyer(ctx, n.t.ID, peer.String(), refund, reason); rerr != nil {
 			n.log.Error("could not record the payment to refund", "err", rerr)
 		}
-		n.m.event(ctx, store.SellEvent{TaskID: n.t.ID, Peer: peer.String(), Kind: store.EventParked, N: paise(amount), Text: reason})
+		n.m.event(ctx, store.SellEvent{TaskID: n.t.ID, Peer: peer.String(), Kind: store.EventParked, N: owed, Text: reason})
 		n.mu.Lock()
 		ss.state = sessionEnded
 		n.wakeLocked()

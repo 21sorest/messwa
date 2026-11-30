@@ -271,8 +271,13 @@ func (s *Store) SkipSellTaskBuyer(ctx context.Context, id int64, peer, note stri
 	return err
 }
 
+// RefundUnknown is the refund recorded for a payment whose amount WhatsApp
+// didn't show: the buyer is owed whatever they sent.
+const RefundUnknown = "unknown"
+
 // RefundSellTaskBuyer records a payment the bot could not honour, so the
-// status tells you to send it back, and parks the buyer.
+// status tells you to send it back, and parks the buyer. amount is INR, or
+// RefundUnknown.
 func (s *Store) RefundSellTaskBuyer(ctx context.Context, id int64, peer, amount, note string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET refund=?,note=?,
  state=CASE WHEN state IN ('queued','negotiating','agreed','timed_out') THEN 'parked' ELSE state END

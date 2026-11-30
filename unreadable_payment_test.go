@@ -163,3 +163,38 @@ func TestUnreadablePaymentBeforeTurn(t *testing.T) {
 		})
 	}
 }
+
+// An unreadable payment while another buyer holds the meal can't get it.
+// The refund is recorded without an amount, since the bot only guessed
+// what they sent.
+func TestUnreadablePaymentWhileAnotherHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.negotiatingManager(ctx, 50)
+		id, _, err := m.StartNow(ctx, 0, f.date, "lunch", 30, 60, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerB, "price?"))
+		settle()
+		f.conn.emit(f.reply(buyerA, "ok same number?"))
+		settle()
+		if b := buyerState(t, f, id, buyerA); b.State != store.BuyerOffered {
+			t.Fatalf("A = %+v", b)
+		}
+		f.conn.emit(blankPayment(buyerB, "pay-b"))
+		synctest.Wait()
+		if got := texts(sentTo(f.conn.messages(), buyerB)); len(got) != 1 {
+			t.Fatalf("B got %q", got)
+		}
+		if b := buyerState(t, f, id, buyerB); b.State != store.BuyerParked || b.Refund != store.RefundUnknown {
+			t.Fatalf("B = %+v", b)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
