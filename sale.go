@@ -550,7 +550,12 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			}
 			var refused *refusedPaymentError
 			if errors.As(err, &refused) && s.refund != nil {
-				s.refund(sendCtx, buyer, d.Amount, fmt.Sprintf("paid INR %s but could not honour the sale (%v); refund them", d.Amount, refused.err))
+				if paid.Kind == store.PaidUnreadable {
+					// d.Amount is only a guess at what they sent.
+					s.refund(sendCtx, buyer, store.RefundUnknown, fmt.Sprintf("sent a WhatsApp Pay payment with no readable amount but the sale could not be honoured (%v); check your UPI app and refund what they sent", refused.err))
+				} else {
+					s.refund(sendCtx, buyer, d.Amount, fmt.Sprintf("paid INR %s but could not honour the sale (%v); refund them", d.Amount, refused.err))
+				}
 			}
 			done <- err
 		}()

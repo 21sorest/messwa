@@ -113,15 +113,16 @@ func TestAutopilotUnreadablePaymentInTurn(t *testing.T) {
 
 // The 30 Nov dinner: the bot quoted ₹60 and the buyer paid straight away,
 // before agreeing, so the payment came outside a turn with no amount. On
-// autopilot the buyer gets the QR at the bot's ask and the sale is marked
-// unverified. Without autopilot, and with the setting off, they still
-// need you.
+// autopilot, or with the setting on, the buyer gets the QR at the bot's
+// ask and the sale is marked unverified. Without either they still need
+// you.
 func TestUnreadablePaymentBeforeTurn(t *testing.T) {
-	for _, autopilot := range []bool{false, true} {
+	for _, c := range []struct{ autopilot, setting bool }{{false, false}, {true, false}, {false, true}} {
+		autopilot := c.autopilot
 		path := filepath.Join(t.TempDir(), "data.db")
 		synctest.Test(t, func(t *testing.T) {
 			f := newSellFixture(t, path)
-			f.cfg.Sell.AcceptUnreadablePayments = false
+			f.cfg.Sell.AcceptUnreadablePayments = c.setting
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			m := f.negotiatingManager(ctx, 50)
@@ -137,8 +138,8 @@ func TestUnreadablePaymentBeforeTurn(t *testing.T) {
 			synctest.Wait()
 			toA := texts(sentTo(f.conn.messages(), buyerA))
 			task := f.task(id)
-			if !autopilot {
-				if b := buyerState(t, f, id, buyerA); b.State != store.BuyerParked || toA[len(toA)-1] == "[QR]" || task.State != store.TaskActive {
+			if !autopilot && !c.setting {
+				if b := buyerState(t, f, id, buyerA); b.State != store.BuyerParked || len(toA) != 1 || task.State != store.TaskActive {
 					t.Fatalf("manual: A = %+v, got %q, task %s", b, toA, task.State)
 				}
 				cancel()
@@ -146,7 +147,7 @@ func TestUnreadablePaymentBeforeTurn(t *testing.T) {
 				return
 			}
 			if len(toA) != 2 || toA[1] != "[QR]" || task.State != store.TaskSold {
-				t.Fatalf("autopilot: A got %q, task %s (%s)", toA, task.State, task.Detail)
+				t.Fatalf("%+v: A got %q, task %s (%s)", c, toA, task.State, task.Detail)
 			}
 			if !strings.Contains(task.Detail, "NOT verified") {
 				t.Fatalf("detail = %q", task.Detail)
@@ -155,7 +156,7 @@ func TestUnreadablePaymentBeforeTurn(t *testing.T) {
 			if err != nil || len(ds) != 1 || ds[0].Amount != "60.00" || ds[0].PaymentKind != store.PaidUnreadable {
 				t.Fatalf("ledger = %+v, %v", ds, err)
 			}
-			if toB := texts(sentTo(f.conn.messages(), buyerB)); toB[len(toB)-1] != "sold sorry" {
+			if toB := texts(sentTo(f.conn.messages(), buyerB)); len(toB) == 0 || toB[len(toB)-1] != "sold sorry" {
 				t.Fatalf("B got %q", toB)
 			}
 			cancel()

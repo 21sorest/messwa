@@ -144,7 +144,9 @@ function cardSpec(item, when = '') {
         icon: 'refund', tone: 'bad', title: amt ? `Refund ${homeAmt(amt)}` : 'Refund due',
         sub: sub(who ? `to ${who[1]}` : item.detail, when),
         action: amt ? { kind: 'href', label: `Pay ${homeAmt(amt)}`, href: refundLink(amt) } : open(),
-        alt: !amt ? null : item.task ? open('Open sale')
+        // With no amount (WhatsApp didn't show it) you ask them what they sent.
+        alt: !amt ? (item.phone ? { kind: 'href', label: 'Chat', href: `https://wa.me/${item.phone.replace(/\D/g, '')}` } : null)
+          : item.task ? open('Open sale')
           : item.phone ? { kind: 'href', label: 'Chat', href: `https://wa.me/${item.phone.replace(/\D/g, '')}` } : null,
       };
     }

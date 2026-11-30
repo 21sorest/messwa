@@ -1166,7 +1166,7 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 	// What an unreadable payment is assumed to be: the agreed price, else
 	// the bot's last ask, else the posted price. All are prices the bot
 	// offered them, so ClaimTaskSale accepts them.
-	assumed := ss.agreed
+	assumed, agreed := ss.agreed, ss.agreed != ""
 	if assumed == "" && ss.hs.ask > 0 {
 		assumed = store.FormatPaise(int64(ss.hs.ask) * 100)
 	}
@@ -1184,6 +1184,10 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 		// meets is listed in needs_you; paying that offer gets the meal.
 		if offer := n.endedOffer(peer, floor); offer != "" {
 			amounts = append(amounts, offer)
+			// That offer is what they'd pay, not the bot's older ask.
+			if !agreed {
+				assumed = offer
+			}
 		}
 	}
 

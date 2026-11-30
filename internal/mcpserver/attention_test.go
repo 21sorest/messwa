@@ -182,6 +182,10 @@ func TestAttentionUnreadablePayment(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim = %v, %v", ok, err)
 	}
+	// While the send is in doubt, only the delivery check shows.
+	if items, err := s.Attention(ctx, 1); err != nil || len(items) != 1 || items[0].Kind != "delivery" {
+		t.Fatalf("sending: items = %+v, %v", items, err)
+	}
 	if err = st.FinishDelivery(ctx, d, "out"); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +233,8 @@ func TestAttentionUnknownRefund(t *testing.T) {
 	}
 	items, err := s.Attention(ctx, 1)
 	if err != nil || len(items) != 1 || items[0].Kind != "refund" || items[0].Amount != 0 ||
-		items[0].Detail != "Send back to +918888888888 what they paid, unless they got the meal. WhatsApp didn't show the amount; check your UPI app." {
+		items[0].Detail != "Send what they paid back to +918888888888, unless they got the meal. WhatsApp didn't show the amount; check your UPI app." ||
+		items[0].Phone != "+918888888888" || items[0].Buyer != "+918888888888" {
 		t.Fatalf("items = %+v, %v", items, err)
 	}
 }
