@@ -412,7 +412,7 @@ func (m *sellManager) passOn(ctx context.Context, t store.SellTask) map[string]b
 			agreed = paise(b.Agreed)
 		}
 		m.notePassed(ctx, t.ID, to, b.Peer, agreed)
-		m.adoptPassed(ctx, to, b.Peer)
+		m.adoptPassed(ctx, to, b.Peer, time.Time{})
 	}
 	return moved
 }
@@ -426,7 +426,7 @@ func (m *sellManager) notePassed(ctx context.Context, from, to int64, peer strin
 
 // adoptPassed gives a running task the buyer just passed to it. A task not
 // running yet finds them in the store when it starts.
-func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string) {
+func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string, claimedAt time.Time) {
 	rt := m.runningTask(to)
 	if rt == nil {
 		return
@@ -447,7 +447,7 @@ func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string) {
 	}
 	for _, b := range buyers {
 		if b.Peer == peer {
-			n.adopt(b)
+			n.adopt(b, claimedAt)
 			return
 		}
 	}

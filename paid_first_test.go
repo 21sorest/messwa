@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"messwa/internal/payshot"
+	"messwa/internal/portal"
 	"messwa/internal/store"
 )
 
@@ -29,7 +31,7 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	quoted := haggleState{ask: 30, botMsgs: 1, quoted: []int{30}}
 	// A paid message naming another amount, in the message or the burst,
 	// isn't a yes to the quote.
-	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}} {
+	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}, {"paid 20", "transferred"}, {"sent 20 and 15"}} {
 		s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false)
 		if s.agree != 0 || !s.paidClaim {
 			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
@@ -39,9 +41,15 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 		t.Errorf("sent 30 after a ₹30 quote: %+v, want agreed with the claim", s)
 	}
 	// Not paid yet isn't paid.
-	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30"} {
+	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30", "haven't transferred yet", "not sending 30", "not sent yet ✅"} {
 		if in := parseBuyer(text); in.kind == intentPaid {
 			t.Errorf("%q = %+v, want not paid", text, in)
+		}
+	}
+	// About the screenshot, or a time: still paid, with no amount.
+	for _, text := range []string{"paid, will send ss", "transferred will send screenshot", "paid haven't sent ss yet", "transferred 2 min ago", "transferred 10 min ago", "sent 1 sec"} {
+		if in := parseBuyer(text); in.kind != intentPaid || in.offer != 0 {
+			t.Errorf("%q = %+v, want paid with no amount", text, in)
 		}
 	}
 	// "dn" is "done": a yes to the price, not a payment.
@@ -231,6 +239,102 @@ func TestPaidAfterQuoteWithoutScreenshotsTimesOutWithNote(t *testing.T) {
 		settle()
 		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerTimedOut || !strings.Contains(a.Note, "said they paid") {
 			t.Fatalf("A = %+v after the turn, want timed out with a note", a)
+		}
+	})
+}
+
+// In a pool, a claimant whose price only another meal's floor takes moves
+// there with the claim: that task asks for the screenshot, not a payment.
+func TestPaidAfterQuoteInPoolKeepsTheClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f, _ := screenshotFixture(t, map[string]payshot.Receipt{
+			"a50": paidShot(50, "Shourya Dixit", "505"),
+		}, nil)
+		m := f.negotiatingManager(ctx, 45)
+		first, err := m.Start(ctx, 0, f.date, "lunch", 55, 60, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		second, err := m.Start(ctx, 0, f.date, "lunch#2", 40, 50, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "40?"))
+		settle()
+		quote := texts(sentTo(f.conn.messages(), buyerA))
+		if len(quote) != 1 || !strings.Contains(quote[0], "50") {
+			t.Fatalf("A got %q, want one ₹50 counter, under the first meal's floor", quote)
+		}
+		f.conn.emit(dm(buyerA, "transferred"))
+		settle()
+		if b := buyerState(t, f, first, buyerA); b.State != store.BuyerMoved {
+			t.Fatalf("A in the first task = %+v", b)
+		}
+		if b := buyerState(t, f, second, buyerA); b.State != store.BuyerOffered || b.Amount != "50.00" {
+			t.Fatalf("A in the second task = %+v", b)
+		}
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		if want := append(slices.Clone(quote), "can u send payment screenshot"); !slices.Equal(got, want) {
+			t.Fatalf("A got %q, want %q", got, want)
+		}
+		f.shot(buyerA, "a50")
+		settle()
+		if task := f.task(second); task.State != store.TaskSold {
+			t.Fatalf("second task is %s (%s)", task.State, task.Detail)
+		}
+	})
+}
+
+// slowPortal takes delay to answer each registration check once armed,
+// like the real portal over the campus VPN.
+type slowPortal struct {
+	fakeMealPortal
+	delay *atomic.Int64
+}
+
+func (p slowPortal) RequireRegistration(ctx context.Context, date, meal string) (portal.Registration, error) {
+	time.Sleep(time.Duration(p.delay.Load()))
+	return p.fakeMealPortal.RequireRegistration(ctx, date, meal)
+}
+
+// A screenshot sent while the queue still checks the portal, before the
+// claimant's turn listens, still counts: the turn replays it and sends the
+// meal QR without asking for another.
+func TestPaidAfterQuoteScreenshotBeforeTurnListens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f, _ := screenshotFixture(t, map[string]payshot.Receipt{
+			"a30": paidShot(30, "Shourya Dixit", "333"),
+		}, nil)
+		m := f.negotiatingManager(ctx, 30)
+		delay := new(atomic.Int64)
+		m.portalFor = func(context.Context, int64) (mealPortal, error) {
+			return slowPortal{fakeMealPortal{mess: "bakul-nonveg"}, delay}, nil
+		}
+		id, err := m.Start(ctx, 0, f.date, "lunch", 15, 30, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "interested"))
+		settle()
+		delay.Store(int64(time.Minute))
+		f.conn.emit(dm(buyerA, "transferred"))
+		settle()
+		f.shot(buyerA, "a30")
+		time.Sleep(time.Minute)
+		settle()
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		if len(got) != 2 || got[1] != "[QR]" {
+			t.Fatalf("A got %q, want the quote then the meal QR", got)
+		}
+		if task := f.task(id); task.State != store.TaskSold {
+			t.Fatalf("task is %s (%s)", task.State, task.Detail)
 		}
 	})
 }

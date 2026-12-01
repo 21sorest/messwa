@@ -36,9 +36,12 @@ var intentRank = map[intentKind]int{
 
 type intent struct {
 	kind  intentKind
-	offer int  // rupees, for intentOffer; for intentPaid, the amount they named or an offer in the same burst
-	firm  bool // "45 final", "max 45", "last 45", "can't go above 50"
-	done  bool // intentOK from "done" or "dn", which also means "paid" once agreed
+	offer int // rupees, for intentOffer; for intentPaid, the amount they named or an offer in the same burst
+	// paidUnclear marks an intentPaid naming amounts the bot can't pick
+	// one from ("sent 20 and 15"), so it can't be the quote.
+	paidUnclear bool
+	firm        bool // "45 final", "max 45", "last 45", "can't go above 50"
+	done        bool // intentOK from "done" or "dn", which also means "paid" once agreed
 	// upi marks a buyer who has no WhatsApp Pay or names a UPI app ("i
 	// can do upi", "dont have whatsapp pay", "send qr"): a payment to the
 	// number or UPI QR they can screenshot.
@@ -103,7 +106,7 @@ func combineIntents(texts []string) intent {
 	var out intent
 	bought, upi, cantPayApp, burstMulti, hasOffer, hasLower, hasPayOther, dismiss := false, false, false, false, false, false, false, false
 	explicitPass := false
-	lastOffer := 0
+	lastOffer, paidUnclear := 0, false
 	var named []string
 	// An apology-only pass ("sorry", "i do not have sorry") is a fallback
 	// that only beats unknown/opener/ok, matching parseKind's precedence so
@@ -139,6 +142,12 @@ func combineIntents(texts []string) intent {
 		if in.kind == intentPayOther {
 			hasPayOther = true
 		}
+		if in.kind == intentPaid {
+			paidUnclear = paidUnclear || in.paidUnclear
+			if in.offer > 0 {
+				lastOffer = in.offer
+			}
+		}
 		if in.kind == intentOffer {
 			hasOffer = true
 			lastOffer = in.offer
@@ -171,13 +180,23 @@ func combineIntents(texts []string) intent {
 	} else if !hasOffer && out.kind != intentPass && out.kind != intentPaid {
 		out.multi = burstMulti
 	}
-	if out.kind == intentPaid && out.offer == 0 {
-		// "20" then "sent": they paid the 20, not the quote.
-		out.offer = lastOffer
+	if out.kind == intentPaid {
+		// "20" then "sent", or "paid 20" then "transferred": they paid
+		// the 20, not the quote.
+		if out.offer == 0 {
+			out.offer = lastOffer
+		}
+		out.paidUnclear = paidUnclear
 	}
 	out.dismiss = (out.kind == intentUnknown || out.kind == intentLower) && dismiss
 	out.meals = named
 	return out
+}
+
+// notPaid reports whether m says the money hasn't gone yet. "will send" and
+// "haven't sent" about the screenshot don't count.
+func notPaid(m msgWords) bool {
+	return notPaidWords.in(m) && !screenshotWords.in(m)
 }
 
 // wantsOtherMeal reports whether in names meals and meal isn't one of them.
@@ -265,10 +284,16 @@ var (
 	// "dn" is in okWords: like "done", it means paid only once agreed.
 	paidWords = newVocab("paid", "payed", "sent", "transferred", "payment done", "money sent", "done paying", "sent money", "sending money",
 		"paid via", "paid using", "sent it")
-	// notPaidWords keep "not sent yet" and "will send" from reading as paid.
+	// notPaidWords keep "not sent yet" and "will send" from reading as paid,
+	// unless they're about the screenshot: "paid, will send ss" is paid.
 	notPaidWords = newVocab("not sent", "not paid", "not transferred", "not yet sent", "not yet paid", "havent sent", "haven't sent",
 		"havent paid", "haven't paid", "didnt send", "didn't send", "didnt pay", "didn't pay", "did not send", "did not pay",
-		"will send", "will pay", "will transfer")
+		"will send", "will pay", "will transfer", "havent transferred", "haven't transferred", "not yet transferred",
+		"didnt transfer", "didn't transfer", "not sending", "not paying")
+	screenshotWords = newVocab("ss", "screenshot", "screenshots", "screen shot", "sc", "receipt", "proof")
+	// timeAgo follows a number that is a time, not an amount:
+	// "transferred 2 min ago".
+	timeAgo   = regexp.MustCompile(`\b\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b|\bago\b`)
 	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",
@@ -569,11 +594,15 @@ func parseKind(text string) intent {
 
 	droppedNumbers := false
 	if notOfferContext.in(m) {
-		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaidWords.in(m) {
+		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaid(m) {
 			// "sent 20": the amount, so a paid message naming another
-			// price than the quote doesn't agree the quote.
-			n, _ := pickNumber(numbers, numRaw, m)
-			return intent{kind: intentPaid, offer: n}
+			// price than the quote doesn't agree the quote. "sent 2 min
+			// ago" names a time.
+			if timeAgo.MatchString(numRaw) {
+				return intent{kind: intentPaid}
+			}
+			n, ok := pickNumber(numbers, numRaw, m)
+			return intent{kind: intentPaid, offer: n, paidUnclear: !ok}
 		}
 		droppedNumbers = len(numbers) > 0
 		numbers = nil
@@ -588,7 +617,7 @@ func parseKind(text string) intent {
 
 	buyingMore := wantsAnother.in(m) && !negatedAnother.in(m)
 	switch {
-	case paidMark || paidWords.in(m) && !notPaidWords.in(m):
+	case (paidMark || paidWords.in(m)) && !notPaid(m):
 		return intent{kind: intentPaid}
 	case passWords.in(m) || notInterested(m.words):
 		return intent{kind: intentPass, bought: boughtWords.in(m)}
