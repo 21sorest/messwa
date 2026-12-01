@@ -411,6 +411,10 @@ type turn struct {
 	// buyer whose turn ran out before their screenshot arrived gets a new
 	// turn in which that screenshot still counts.
 	since time.Time
+	// paidFirst marks a buyer who said they had already paid the price:
+	// their prompt asks for proof, so images count from the start of the
+	// turn, not only after the prompt.
+	paidFirst bool
 	// replay returns messages the buyer sent before this turn started
 	// listening. The turn judges them as if they had just come in. It runs
 	// after the handler is registered, so nothing falls between the two;
@@ -475,7 +479,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	// prompted is set once the buyer has the payment prompt. A turn
 	// without one (deliver-qr -peer without -offer-text, or one resumed
 	// after a restart) had its price settled before it started.
-	prompted := len(t.prompt) == 0
+	prompted := len(t.prompt) == 0 || t.paidFirst
 	nudged := false
 	requestedPayments := map[string]context.CancelFunc{}
 	// With a reader, screenshots add up: paidPaise is what they showed so
@@ -1129,7 +1133,7 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 					// They said they paid at the quoted price: ask for
 					// the screenshot, not for a second payment.
 					s.log.Info("buyer says they already paid; asking for proof instead of payment", "buyer", buyer, "since", since.Format(time.RFC3339))
-					t.prompt, t.payQR = ask, false
+					t.prompt, t.payQR, t.paidFirst = ask, false, true
 					t.since, t.replay = since, replay
 				}
 			}

@@ -955,10 +955,10 @@ func (n *negotiation) handle(evt any) {
 		n.mu.Lock()
 		if ss := n.sessions[peer]; ss != nil && ss.state == sessionAgreed {
 			ss.imaged = true
-			if !ss.claimedAt.IsZero() && !ss.late && ss.prompted.Before(ss.claimedAt) && len(ss.lateShots) < maxLateShots {
+			if !ss.claimedAt.IsZero() && !ss.late && len(ss.lateShots) < maxLateShots {
 				// Proof sent before their turn listens: the queue
 				// checks the portal registration first. paidFirst
-				// replays it.
+				// replays it; one the turn also sees live counts once.
 				ss.lateShots = append(ss.lateShots, e)
 			}
 		}
