@@ -671,7 +671,7 @@ async function paintWhatsApp() {
     S.wa = keepCode ? { ...d, code: (S.wa && S.wa.code) || '' } : d;
     if (S.wa.code) {
       S.codeSeen = true;
-      if (!keepCode && !S.phone && d.phone) S.phone = d.phone;
+      if (!keepCode && d.phone) S.phone = d.phone;
     }
     if (d.linked) {
       cancelCode();
