@@ -978,9 +978,8 @@ type lateJournal interface {
 // had already paid the quoted price.
 type claimJournal interface {
 	// paidFirst reports whether buyer did, the time their payment window
-	// opens at, what to send instead of the payment prompt (possibly
-	// nothing), and the messages they sent while waiting for the turn.
-	paidFirst(ctx context.Context, buyer types.JID) (since time.Time, ask reply, replay func() []*events.Message, ok bool)
+	// opens at, and what to send instead of the payment prompt.
+	paidFirst(buyer types.JID) (since time.Time, ask reply, ok bool)
 }
 
 // dropJournal is a journal whose active turn holder can be dropped early,
@@ -1125,12 +1124,11 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 				}
 			}
 			if cj, ok := j.(claimJournal); ok && t.since.IsZero() {
-				if since, ask, replay, paid := cj.paidFirst(ctx, buyer); paid {
+				if since, ask, paid := cj.paidFirst(buyer); paid {
 					// They said they paid at the quoted price: ask for
 					// the screenshot, not for a second payment.
 					s.log.Info("buyer says they already paid; asking for proof instead of payment", "buyer", buyer, "since", since.Format(time.RFC3339))
-					t.prompt, t.payQR = ask, false
-					t.since, t.replay = since, replay
+					t.prompt, t.payQR, t.since = ask, false, since
 				}
 			}
 		}

@@ -36,7 +36,7 @@ var intentRank = map[intentKind]int{
 
 type intent struct {
 	kind  intentKind
-	offer int  // rupees, for intentOffer
+	offer int  // rupees, for intentOffer; for intentPaid, the amount they named or an offer in the same burst
 	firm  bool // "45 final", "max 45", "last 45", "can't go above 50"
 	done  bool // intentOK from "done" or "dn", which also means "paid" once agreed
 	// upi marks a buyer who has no WhatsApp Pay or names a UPI app ("i
@@ -103,6 +103,7 @@ func combineIntents(texts []string) intent {
 	var out intent
 	bought, upi, cantPayApp, burstMulti, hasOffer, hasLower, hasPayOther, dismiss := false, false, false, false, false, false, false, false
 	explicitPass := false
+	lastOffer := 0
 	var named []string
 	// An apology-only pass ("sorry", "i do not have sorry") is a fallback
 	// that only beats unknown/opener/ok, matching parseKind's precedence so
@@ -140,6 +141,7 @@ func combineIntents(texts []string) intent {
 		}
 		if in.kind == intentOffer {
 			hasOffer = true
+			lastOffer = in.offer
 			if in.multi {
 				burstMulti = true
 			} else if in.singleMeal {
@@ -168,6 +170,10 @@ func combineIntents(texts []string) intent {
 		}
 	} else if !hasOffer && out.kind != intentPass && out.kind != intentPaid {
 		out.multi = burstMulti
+	}
+	if out.kind == intentPaid && out.offer == 0 {
+		// "20" then "sent": they paid the 20, not the quote.
+		out.offer = lastOffer
 	}
 	out.dismiss = (out.kind == intentUnknown || out.kind == intentLower) && dismiss
 	out.meals = named
@@ -256,8 +262,13 @@ var (
 	notOfferContext = newVocab("got it for", "got for", "got one for", "already got", "alrdy got", "got it already", "got already",
 		"sold", "bought", "buyed", "purchased", "paid", "sent", "sending", "transferred", "getting", "selling",
 		"norm", "milra", "milrha", "mil", "people", "someone", "somebody", "others", "everyone", "group", "roll", "number", "no.", "phone")
-	paidWords = newVocab("paid", "payed", "sent", "transferred", "dn", "payment done", "money sent", "done paying", "sent money", "sending money",
+	// "dn" is in okWords: like "done", it means paid only once agreed.
+	paidWords = newVocab("paid", "payed", "sent", "transferred", "payment done", "money sent", "done paying", "sent money", "sending money",
 		"paid via", "paid using", "sent it")
+	// notPaidWords keep "not sent yet" and "will send" from reading as paid.
+	notPaidWords = newVocab("not sent", "not paid", "not transferred", "not yet sent", "not yet paid", "havent sent", "haven't sent",
+		"havent paid", "haven't paid", "didnt send", "didn't send", "didnt pay", "didn't pay", "did not send", "did not pay",
+		"will send", "will pay", "will transfer")
 	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",
@@ -558,8 +569,11 @@ func parseKind(text string) intent {
 
 	droppedNumbers := false
 	if notOfferContext.in(m) {
-		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) {
-			return intent{kind: intentPaid}
+		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaidWords.in(m) {
+			// "sent 20": the amount, so a paid message naming another
+			// price than the quote doesn't agree the quote.
+			n, _ := pickNumber(numbers, numRaw, m)
+			return intent{kind: intentPaid, offer: n}
 		}
 		droppedNumbers = len(numbers) > 0
 		numbers = nil
@@ -574,7 +588,7 @@ func parseKind(text string) intent {
 
 	buyingMore := wantsAnother.in(m) && !negatedAnother.in(m)
 	switch {
-	case paidMark || paidWords.in(m):
+	case paidMark || paidWords.in(m) && !notPaidWords.in(m):
 		return intent{kind: intentPaid}
 	case passWords.in(m) || notInterested(m.words):
 		return intent{kind: intentPass, bought: boughtWords.in(m)}

@@ -26,6 +26,28 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	if s.agree != 0 || !s.paidClaim {
 		t.Fatalf("paid before any quote: %+v, want only the claim", s)
 	}
+	quoted := haggleState{ask: 30, botMsgs: 1, quoted: []int{30}}
+	// A paid message naming another amount, in the message or the burst,
+	// isn't a yes to the quote.
+	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}} {
+		s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false)
+		if s.agree != 0 || !s.paidClaim {
+			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
+		}
+	}
+	if s = h.decide(quoted, combineIntents([]string{"sent 30"}), end.Add(-4*time.Hour), false); s.agree != 30 || !s.paidClaim {
+		t.Errorf("sent 30 after a ₹30 quote: %+v, want agreed with the claim", s)
+	}
+	// Not paid yet isn't paid.
+	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30"} {
+		if in := parseBuyer(text); in.kind == intentPaid {
+			t.Errorf("%q = %+v, want not paid", text, in)
+		}
+	}
+	// "dn" is "done": a yes to the price, not a payment.
+	if s = h.decide(quoted, combineIntents([]string{"dn"}), end.Add(-4*time.Hour), false); s.agree != 30 || s.paidClaim {
+		t.Errorf("dn after a ₹30 quote: %+v, want a plain agreement", s)
+	}
 }
 
 // TestPaidAfterQuoteGetsTheMeal is the 1 Dec case: the bot said "30 for
@@ -85,8 +107,8 @@ func TestPaidAfterQuoteGetsTheMeal(t *testing.T) {
 	})
 }
 
-// A screenshot sent with "transferred" counts, and the bot doesn't ask
-// for another one.
+// A screenshot after the ask gets the QR, and a second "paid" doesn't
+// repeat the ask.
 func TestPaidAfterQuoteWithScreenshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -104,14 +126,13 @@ func TestPaidAfterQuoteWithScreenshot(t *testing.T) {
 		settle()
 		f.conn.emit(dm(buyerA, "transferred"))
 		settle()
+		f.conn.emit(dm(buyerA, "paid"))
+		settle()
 		f.shot(buyerA, "a30")
 		settle()
 		got := texts(sentTo(f.conn.messages(), buyerA))
-		if got[len(got)-1] != "[QR]" {
-			t.Fatalf("A got %q, want the meal QR last", got)
-		}
-		if n := strings.Count(strings.Join(got, "|"), "screenshot"); n > 1 {
-			t.Fatalf("A got %q, asked for the screenshot %d times", got, n)
+		if len(got) != 3 || got[1] != "can u send payment screenshot" || got[2] != "[QR]" {
+			t.Fatalf("A got %q, want the quote, one screenshot ask and the meal QR", got)
 		}
 		if task := f.task(id); task.State != store.TaskSold {
 			t.Fatalf("task is %s (%s)", task.State, task.Detail)
@@ -173,11 +194,43 @@ func TestPaidAfterQuoteWithoutScreenshots(t *testing.T) {
 		if got := strings.Join(texts(sentTo(f.conn.messages(), buyerA)), "|"); !strings.Contains(got, "whatsapp pay") {
 			t.Fatalf("A got %q, want the WhatsApp Pay prompt", got)
 		}
+		// Past the 60s paid grace: their own turn isn't cut short.
+		time.Sleep(paidGrace + 10*time.Second)
+		settle()
+		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerOffered {
+			t.Fatalf("A = %+v after the grace, want still holding the turn", a)
+		}
 		f.conn.emit(paymentOf(buyerA, "pay-a", "30.00", time.Now()))
 		synctest.Wait()
 		settle()
 		if got := lastText(f, buyerA); got != "[QR]" {
 			t.Fatalf("A got %q, want the meal QR", texts(sentTo(f.conn.messages(), buyerA)))
+		}
+	})
+}
+
+// Without screenshots, a claimant whose turn runs out with no WhatsApp Pay
+// payment still leaves you a note to check.
+func TestPaidAfterQuoteWithoutScreenshotsTimesOutWithNote(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.negotiatingManager(ctx, 30)
+		id, err := m.Start(ctx, 0, f.date, "lunch", 15, 30, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "interested"))
+		settle()
+		f.conn.emit(dm(buyerA, "transferred"))
+		settle()
+		time.Sleep(payTurn + payGrace + time.Second)
+		settle()
+		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerTimedOut || !strings.Contains(a.Note, "said they paid") {
+			t.Fatalf("A = %+v after the turn, want timed out with a note", a)
 		}
 	})
 }
