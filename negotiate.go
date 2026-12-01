@@ -803,6 +803,8 @@ func (n *negotiation) revive(ss *session, m buyerMsg) bool {
 	}
 	n.mu.Lock()
 	ss.state, ss.firstID, ss.first, ss.revived = sessionNegotiating, m.id, m.text, time.Now()
+	// Images from the haggle before isn't proof of a payment for this one.
+	ss.haggleShots = nil
 	ask := ss.hs.ask
 	n.mu.Unlock()
 	n.log.Info("buyer wrote after timing out; negotiating again", "buyer", ss.buyer, "ask", ask)
