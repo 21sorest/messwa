@@ -160,7 +160,7 @@ type step struct {
 	why       string // for a pass the bot reads into the message, why
 	passFrom  int    // > 0: the buyer passed at this ask and reply is the one lower price they get
 	park      string // non-empty: stop and hand the buyer to you, saying why
-	paidClaim bool   // the buyer says they paid
+	paidClaim bool   // the buyer says they paid; with agree, they paid that price
 }
 
 // passCounter is the one lower price a buyer who passes hears before the
@@ -280,6 +280,13 @@ func (h haggle) decide(st haggleState, in intent, now time.Time, competing bool)
 		s.passFrom = a
 		return s
 	case intentPaid:
+		if priced {
+			// "transferred" right after a quote: they took that price and
+			// paid it, so agree it and let the payment turn look for proof.
+			s := agree(a)
+			s.paidClaim = true
+			return s
+		}
 		return step{next: st, paidClaim: true}
 	case intentPayOther:
 		return step{next: st, park: "wants to pay some way other than WhatsApp Pay"}
@@ -391,6 +398,11 @@ type session struct {
 	// refundFlagged once a refund is recorded for them, so it isn't twice.
 	paidClaim     bool
 	refundFlagged bool
+	// claimedAt is when they agreed by saying they paid at the bot's price,
+	// before any payment prompt. Their turn asks for proof instead of
+	// payment (see paidFirst), and images they send while waiting for it
+	// go in lateShots.
+	claimedAt time.Time
 	// queued is set while the session waits in n.revived, so it is sent
 	// there once and reviveLoop never starts two runs for it.
 	queued bool
@@ -942,6 +954,11 @@ func (n *negotiation) handle(evt any) {
 		n.mu.Lock()
 		if ss := n.sessions[peer]; ss != nil && ss.state == sessionAgreed {
 			ss.imaged = true
+			if !ss.claimedAt.IsZero() && !ss.late && len(ss.lateShots) < maxLateShots {
+				// Proof for a turn that hasn't started yet; paidFirst
+				// replays it.
+				ss.lateShots = append(ss.lateShots, e)
+			}
 		}
 		n.mu.Unlock()
 		if n.s.acceptImages && n.latePayment(peer, e, buyerMsg{}) {
@@ -1639,6 +1656,11 @@ func (ss *session) run(first string, slot bool) {
 				debounceAt = time.Now()
 			case handledAgreed:
 				release()
+			case handledAgreedPaid:
+				release()
+				if paidWait == nil {
+					paidWait = time.After(ss.paidGrace())
+				}
 			case handledReplied:
 				silenceT.start(n.silence)
 				if ss.nudgeDue() {
@@ -1838,6 +1860,7 @@ const (
 	handledNothing handled = iota
 	handledReplied
 	handledAgreed
+	handledAgreedPaid // agreed by saying they paid; see claimedAt
 	handledPaidClaim
 	handledPaused
 	handledEnded
@@ -2017,7 +2040,7 @@ func (ss *session) handle(texts []string) handled {
 		n.park(context.WithoutCancel(ctx), ss, st.park)
 		n.agreeMu.Unlock()
 		return handledEnded
-	case st.paidClaim:
+	case st.paidClaim && st.agree == 0:
 		n.agreeMu.Unlock()
 		return handledPaidClaim
 	case st.passFrom > 0:
@@ -2032,6 +2055,9 @@ func (ss *session) handle(texts []string) handled {
 	case st.agree > 0:
 		res := ss.agreeLocked(st)
 		n.agreeMu.Unlock()
+		if res == handledAgreed && st.paidClaim {
+			return handledAgreedPaid
+		}
 		return res
 	case len(st.reply) > 0:
 		claimed := ss.claimSayLocked(st.next)
@@ -2158,12 +2184,27 @@ func (ss *session) agreeLocked(st step) handled {
 	n.mu.Lock()
 	ss.state, ss.agreed, ss.hs, ss.started = sessionAgreed, amount, next, started
 	ss.late, ss.lapsed, ss.lateShots, ss.paidClaim = false, false, nil, false
+	ss.claimedAt = time.Time{}
+	prio := paise
+	if st.paidClaim {
+		// They say they already paid this price. Like a late payer they
+		// go before buyers who only agreed, and are owed a refund if
+		// someone else gets the meal first.
+		ss.paidClaim, ss.latePaid = true, true
+		ss.claimedAt = time.Now()
+		prio = math.MaxInt64
+	}
 	// Highest price pays first if multiple buyers are already in n.pay.
 	// Enqueue while holding n.mu so n.busy() is true before syncPoolPause.
-	n.pay.setPriority(ss.buyer, paise)
+	n.pay.setPriority(ss.buyer, prio)
 	n.pay.requeue(ss.buyer)
 	n.mu.Unlock()
 	n.m.syncPoolPause(n.t)
+	if st.paidClaim {
+		n.log.Info("buyer agreed by saying they paid", "buyer", ss.buyer, "amount", amount)
+		n.event(ss.buyer, store.EventAgreed, st.agree, "said they paid at this price")
+		return handledAgreed
+	}
 	n.log.Info("buyer agreed", "buyer", ss.buyer, "amount", amount)
 	n.event(ss.buyer, store.EventAgreed, st.agree, "")
 	return handledAgreed
@@ -2352,6 +2393,48 @@ func (j negotiatedJournal) lateTurn(buyer types.JID) (time.Time, func() []*event
 	}, true
 }
 
+// paidFirst reports whether buyer agreed by saying they paid (see
+// claimedAt) and screenshots count, so their turn should look for proof
+// instead of asking them to pay. since opens the payment window when the
+// bot first wrote to them: the payment they mean came after a quote.
+// replay returns the images they sent while waiting. ask is what to send
+// instead of the payment prompt: the screenshot ask, or nothing when an
+// image already came in or they heard the ask before.
+func (j negotiatedJournal) paidFirst(ctx context.Context, buyer types.JID) (since time.Time, ask reply, replay func() []*events.Message, ok bool) {
+	n := j.n
+	if !n.s.acceptImages {
+		return time.Time{}, nil, nil, false
+	}
+	n.mu.Lock()
+	ss := n.sessions[buyer]
+	if ss == nil || ss.late || ss.claimedAt.IsZero() || ss.state != sessionAgreed {
+		n.mu.Unlock()
+		return time.Time{}, nil, nil, false
+	}
+	since = ss.started
+	if ss.revived.After(since) {
+		since = ss.revived
+	}
+	if since.IsZero() {
+		since = ss.claimedAt
+	}
+	imaged := ss.imaged
+	n.mu.Unlock()
+	replay = func() []*events.Message {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		shots := ss.lateShots
+		ss.lateShots = nil
+		return shots
+	}
+	if !imaged {
+		if claimed, err := n.m.st.ClaimBuyerLine(ctx, n.t.ID, buyer.String(), lineAskScreenshot); err == nil && claimed {
+			ask = n.lines(buyer).askScreenshot()
+		}
+	}
+	return since.Truncate(time.Second), ask, replay, true
+}
+
 func (j negotiatedJournal) latePaidRefund(ctx context.Context, buyer types.JID) {
 	n := j.n
 	n.mu.Lock()
@@ -2370,7 +2453,7 @@ func (j negotiatedJournal) latePaidRefund(ctx context.Context, buyer types.JID) 
 }
 
 // flagLateRefund records that buyer may be owed amount: they said or showed
-// they paid after their turn ran out, and someone else got the meal.
+// they paid, or showed it, and someone else got the meal.
 func (n *negotiation) flagLateRefund(ctx context.Context, buyer types.JID, amount string) {
 	n.mu.Lock()
 	if ss := n.sessions[buyer]; ss != nil {
@@ -2381,7 +2464,7 @@ func (n *negotiation) flagLateRefund(ctx context.Context, buyer types.JID, amoun
 		ss.refundFlagged, ss.latePaid, ss.lapsed = true, false, false
 	}
 	n.mu.Unlock()
-	reason := fmt.Sprintf("said or showed they paid INR %s after their turn ran out, and someone else got the meal; check your UPI app and refund them", amount)
+	reason := fmt.Sprintf("said or showed they paid INR %s, and someone else got the meal; check your UPI app and refund them", amount)
 	n.log.Warn("late payer may be owed a refund", "buyer", buyer, "amount", amount)
 	if err := n.m.st.RefundSellTaskBuyer(ctx, n.t.ID, buyer.String(), amount, reason); err != nil {
 		n.log.Error("could not record the payment to refund", "err", err)
