@@ -32,7 +32,8 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	// A paid message naming another amount, in the message or the burst,
 	// isn't a yes to the quote.
 	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}, {"paid 20", "transferred"}, {"sent 20 and 15"},
-		{"sent 20 2 min ago"}, {"paid 20 5 mins ago"}, {"paid 20.00"}, {"paid ₹20.00"}, {"sent 30.50"}} {
+		{"sent 20 2 min ago"}, {"paid 20 5 mins ago"}, {"paid 20.00"}, {"paid ₹20.00"}, {"sent 30.50"},
+		{"sent 30", "20"}, {"20", "sent 30"}} {
 		s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false)
 		if s.agree != 0 || !s.paidClaim {
 			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
@@ -45,7 +46,8 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	}
 	// Not paid yet isn't paid.
 	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30", "haven't transferred yet", "not sending 30", "not sent yet ✅",
-		"not paid yet, will send ss once done", "haven't paid yet, will send screenshot"} {
+		"not paid yet, will send ss once done", "haven't paid yet, will send screenshot",
+		"haven't sent the screenshot", "not sent ss", "not sent yet, will send ss"} {
 		if in := parseBuyer(text); in.kind == intentPaid {
 			t.Errorf("%q = %+v, want not paid", text, in)
 		}
@@ -341,4 +343,42 @@ func TestPaidAfterQuoteScreenshotBeforeTurnListens(t *testing.T) {
 			t.Fatalf("task is %s (%s)", task.State, task.Detail)
 		}
 	})
+}
+
+// The screenshot and "transferred" often come together, before the reply
+// debounce reads the text: the screenshot still counts, and the bot
+// doesn't ask for it.
+func TestPaidAfterQuoteScreenshotWithTheText(t *testing.T) {
+	for _, shotFirst := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f, _ := screenshotFixture(t, map[string]payshot.Receipt{
+				"a30": paidShot(30, "Shourya Dixit", "333"),
+			}, nil)
+			m := f.negotiatingManager(ctx, 30)
+			id, err := m.Start(ctx, 0, f.date, "lunch", 15, 30, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			f.conn.emit(f.reply(buyerA, "interested"))
+			settle()
+			if shotFirst {
+				f.shot(buyerA, "a30")
+				f.conn.emit(dm(buyerA, "transferred"))
+			} else {
+				f.conn.emit(dm(buyerA, "transferred"))
+				f.shot(buyerA, "a30")
+			}
+			settle()
+			got := texts(sentTo(f.conn.messages(), buyerA))
+			if len(got) != 2 || got[1] != "[QR]" {
+				t.Fatalf("shot first %v: A got %q, want the quote then the meal QR", shotFirst, got)
+			}
+			if task := f.task(id); task.State != store.TaskSold {
+				t.Fatalf("task is %s (%s)", task.State, task.Detail)
+			}
+		})
+	}
 }

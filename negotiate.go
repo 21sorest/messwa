@@ -399,6 +399,10 @@ type session struct {
 	// refundFlagged once a refund is recorded for them, so it isn't twice.
 	paidClaim     bool
 	refundFlagged bool
+	// haggleShots are images they sent while haggling. A paid claim that
+	// agrees takes them as proof: a screenshot often comes with
+	// "transferred", before the reply debounce reads the text.
+	haggleShots []*events.Message
 	// claimedAt is when they agreed by saying they paid at the bot's price,
 	// before any payment prompt. Their turn asks for proof instead of
 	// payment (see paidFirst), and images they send before it listens go
@@ -961,6 +965,8 @@ func (n *negotiation) handle(evt any) {
 				// replays it; one the turn also sees live counts once.
 				ss.lateShots = append(ss.lateShots, e)
 			}
+		} else if ss != nil && ss.state == sessionNegotiating && !ss.started.IsZero() && len(ss.haggleShots) < maxLateShots {
+			ss.haggleShots = append(ss.haggleShots, e)
 		}
 		n.mu.Unlock()
 		if n.s.acceptImages && n.latePayment(peer, e, buyerMsg{}) {
@@ -2221,13 +2227,17 @@ func (ss *session) agreeLocked(st step) handled {
 	ss.state, ss.agreed, ss.hs, ss.started = sessionAgreed, amount, next, started
 	ss.late, ss.lapsed, ss.lateShots, ss.paidClaim = false, false, nil, false
 	ss.claimedAt, ss.imaged = time.Time{}, false
+	shots := ss.haggleShots
+	ss.haggleShots = nil
 	prio := paise
 	if st.paidClaim {
 		// They say they already paid this price. Like a late payer they
 		// go before buyers who only agreed, and are owed a refund if
-		// someone else gets the meal first.
+		// someone else gets the meal first. Images from the haggle are
+		// their proof (see paidFirst).
 		ss.paidClaim, ss.latePaid = true, true
 		ss.claimedAt = time.Now()
+		ss.lateShots, ss.imaged = shots, len(shots) > 0
 		prio = math.MaxInt64
 	}
 	// Highest price pays first if multiple buyers are already in n.pay.
