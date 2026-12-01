@@ -2197,17 +2197,13 @@ func (ss *session) agreeLocked(st step) handled {
 	// with their claim if they say they already paid.
 	if to, ok := n.m.sellerFor(ctx, n.t, int64(st.agree)*100, 0); ok && to != n.t.ID {
 		var claimedAt time.Time
-		var shots []*events.Message
 		if st.paidClaim {
 			claimedAt = time.Now()
-			n.mu.Lock()
-			shots = ss.haggleShots
-			n.mu.Unlock()
 		}
 		// A meal not negotiating yet would restore them as a plain agreed
 		// buyer and ask them to pay again; the honoured check below parks
 		// them for you instead.
-		if (claimedAt.IsZero() || n.m.negotiating(to)) && n.passAgreed(ctx, ss, to, amount, next, started, claimedAt, shots) {
+		if (claimedAt.IsZero() || n.m.negotiating(to)) && n.passAgreed(ctx, ss, to, amount, next, started, claimedAt) {
 			return handledEnded
 		}
 	}
@@ -2651,13 +2647,16 @@ func (n *negotiation) isMoved(peer types.JID) bool {
 // passAgreed hands a buyer who just agreed amount to task to in the pool,
 // which asks them to pay. It reports false, leaving them here, when the
 // store refuses.
-func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amount string, next haggleState, started, claimedAt time.Time, shots []*events.Message) bool {
+func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amount string, next haggleState, started, claimedAt time.Time) bool {
 	ok, err := n.m.st.PassSellTaskBuyer(ctx, n.t.ID, to, ss.buyer.String(), amount, next.store(started), time.Now())
 	if err != nil || !ok {
 		n.log.Warn("could not pass an agreed buyer to another task in the pool", "to", to, "buyer", ss.buyer, "amount", amount, "err", err)
 		return false
 	}
-	n.drop(ss.buyer)
+	shots := n.drop(ss.buyer)
+	if claimedAt.IsZero() {
+		shots = nil
+	}
 	notify := context.WithoutCancel(ctx)
 	n.m.notePassed(notify, n.t.ID, to, ss.buyer.String(), paise(amount))
 	n.m.event(notify, store.SellEvent{TaskID: to, Peer: ss.buyer.String(), Kind: store.EventAgreed, N: paise(amount)})
@@ -2665,18 +2664,22 @@ func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amo
 	return true
 }
 
-// drop forgets a buyer passed to another task in the pool.
-func (n *negotiation) drop(peer types.JID) {
+// drop forgets a buyer passed to another task in the pool, and returns
+// the images they sent since the bot's last price. Once ended, the session
+// keeps no more, so none falls between the two tasks.
+func (n *negotiation) drop(peer types.JID) []*events.Message {
+	var shots []*events.Message
 	n.mu.Lock()
 	if ss := n.sessions[peer]; ss != nil {
 		ss.state = sessionEnded
-		ss.haggleShots = nil
+		shots, ss.haggleShots = ss.haggleShots, nil
 		n.wakeLocked()
 	}
 	n.moved[peer] = true
 	n.mu.Unlock()
 	n.join.remove(peer)
 	n.pay.remove(peer)
+	return shots
 }
 
 // adopt takes a buyer another task in the pool passed here, as the store
