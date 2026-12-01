@@ -418,6 +418,10 @@ type turn struct {
 	// buyer whose turn ran out before their screenshot arrived gets a new
 	// turn in which that screenshot still counts.
 	since time.Time
+	// paidFirst marks a buyer who said they had already paid the price:
+	// their prompt asks for proof, so images count from the start of the
+	// turn, not only after the prompt.
+	paidFirst bool
 	// replay returns messages the buyer sent before this turn started
 	// listening. The turn judges them as if they had just come in. It runs
 	// after the handler is registered, so nothing falls between the two;
@@ -482,7 +486,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	// prompted is set once the buyer has the payment prompt. A turn
 	// without one (deliver-qr -peer without -offer-text, or one resumed
 	// after a restart) had its price settled before it started.
-	prompted := len(t.prompt) == 0
+	prompted := len(t.prompt) == 0 || t.paidFirst
 	nudged := false
 	requestedPayments := map[string]context.CancelFunc{}
 	// With a reader, screenshots add up: paidPaise is what they showed so
@@ -992,6 +996,15 @@ type lateJournal interface {
 	latePaidRefund(ctx context.Context, buyer types.JID)
 }
 
+// claimJournal is a journal that knows when a buyer agreed by saying they
+// had already paid the quoted price.
+type claimJournal interface {
+	// paidFirst reports whether buyer did, the time their payment window
+	// opens at, what to send instead of the payment prompt (possibly
+	// nothing), and the images they sent before the turn listened.
+	paidFirst(buyer types.JID) (since time.Time, ask reply, replay func() []*events.Message, ok bool)
+}
+
 // dropJournal is a journal whose active turn holder can be dropped early,
 // such as when they back out or autopilot skips them.
 type dropJournal interface {
@@ -1130,6 +1143,15 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 					// asking them to pay a second time.
 					s.log.Info("giving the turn back to a buyer who paid after it ran out", "buyer", buyer, "since", since.Format(time.RFC3339))
 					t.prompt, t.payQR = nil, false
+					t.since, t.replay = since, replay
+				}
+			}
+			if cj, ok := j.(claimJournal); ok && t.since.IsZero() {
+				if since, ask, replay, paid := cj.paidFirst(buyer); paid {
+					// They said they paid at the quoted price: ask for
+					// the screenshot, not for a second payment.
+					s.log.Info("buyer says they already paid; asking for proof instead of payment", "buyer", buyer, "since", since.Format(time.RFC3339))
+					t.prompt, t.payQR, t.paidFirst = ask, false, true
 					t.since, t.replay = since, replay
 				}
 			}

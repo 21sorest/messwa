@@ -161,8 +161,8 @@ func TestParseBuyer(t *testing.T) {
 		{"Payment done", intentPaid, 0, false},
 		{"💸✅", intentPaid, 0, false},
 		{"Money Sent ✅", intentPaid, 0, false},
-		{"sending 35", intentPaid, 0, false},
-		{"I paid 30", intentPaid, 0, false},
+		{"sending 35", intentPaid, 35, false},
+		{"I paid 30", intentPaid, 30, false},
 		{"Paid using PhonePe UPI", intentPaid, 0, false},
 
 		// Not buying.
@@ -384,7 +384,7 @@ func TestParseBuyerDoneMeansPaidOnceAgreed(t *testing.T) {
 	if in := parseBuyer("Done"); in.kind != intentOK || !in.done {
 		t.Fatalf("Done = %+v", in)
 	}
-	if in := parseBuyer("Dn"); in.kind != intentPaid {
+	if in := parseBuyer("Dn"); in.kind != intentOK || !in.done {
 		t.Fatalf("Dn = %+v", in)
 	}
 }

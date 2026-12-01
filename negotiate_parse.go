@@ -36,9 +36,18 @@ var intentRank = map[intentKind]int{
 
 type intent struct {
 	kind  intentKind
-	offer int  // rupees, for intentOffer
-	firm  bool // "45 final", "max 45", "last 45", "can't go above 50"
-	done  bool // intentOK from "done" or "dn", which also means "paid" once agreed
+	offer int // rupees, for intentOffer; for intentPaid, the amount they named or an offer in the same burst
+	// paidUnclear marks an intentPaid naming amounts the bot can't pick
+	// one from ("sent 20 and 15"), so it can't be the quote.
+	paidUnclear bool
+	// decimal is a "20.00" amount in a message with no offer, which the
+	// offer parser skips; decimalPaise marks one with paise ("30.50").
+	// A paid claim in the same burst ("20.00" then "transferred") is for
+	// that amount, not the quote.
+	decimal      int
+	decimalPaise bool
+	firm         bool // "45 final", "max 45", "last 45", "can't go above 50"
+	done         bool // intentOK from "done" or "dn", which also means "paid" once agreed
 	// upi marks a buyer who has no WhatsApp Pay or names a UPI app ("i
 	// can do upi", "dont have whatsapp pay", "send qr"): a payment to the
 	// number or UPI QR they can screenshot.
@@ -103,6 +112,10 @@ func combineIntents(texts []string) intent {
 	var out intent
 	bought, upi, cantPayApp, burstMulti, hasOffer, hasLower, hasPayOther, dismiss := false, false, false, false, false, false, false, false
 	explicitPass := false
+	lastOffer, paidUnclear := 0, false
+	// burstAmounts are the distinct amounts the burst's offers and paid
+	// messages name; more than one makes a paid claim unclear.
+	burstAmounts := map[int]bool{}
 	var named []string
 	// An apology-only pass ("sorry", "i do not have sorry") is a fallback
 	// that only beats unknown/opener/ok, matching parseKind's precedence so
@@ -138,8 +151,25 @@ func combineIntents(texts []string) intent {
 		if in.kind == intentPayOther {
 			hasPayOther = true
 		}
+		if in.kind == intentPaid {
+			paidUnclear = paidUnclear || in.paidUnclear
+			if in.offer > 0 {
+				lastOffer = in.offer
+			}
+		}
+		if (in.kind == intentPaid || in.kind == intentOffer) && in.offer > 0 {
+			burstAmounts[in.offer] = true
+		}
+		if in.decimal > 0 {
+			burstAmounts[in.decimal] = true
+			paidUnclear = paidUnclear || in.decimalPaise
+			if lastOffer == 0 || in.kind == intentPaid {
+				lastOffer = in.decimal
+			}
+		}
 		if in.kind == intentOffer {
 			hasOffer = true
+			lastOffer = in.offer
 			if in.multi {
 				burstMulti = true
 			} else if in.singleMeal {
@@ -166,12 +196,38 @@ func combineIntents(texts []string) intent {
 		if !out.multi && burstMulti {
 			out.multi = true
 		}
-	} else if !hasOffer && out.kind != intentPass && out.kind != intentPaid {
+	} else if out.kind == intentPaid {
+		// "paid 30 for both": a claim for two meals, whatever the burst.
+		out.multi = out.multi || burstMulti
+	} else if !hasOffer && out.kind != intentPass {
 		out.multi = burstMulti
+	}
+	if out.kind == intentPaid {
+		// "20" then "sent", or "paid 20" then "transferred": they paid
+		// the 20, not the quote.
+		if out.offer == 0 {
+			out.offer = lastOffer
+		}
+		// "sent 30" and "20": which did they pay?
+		out.paidUnclear = paidUnclear || len(burstAmounts) > 1
 	}
 	out.dismiss = (out.kind == intentUnknown || out.kind == intentLower) && dismiss
 	out.meals = named
 	return out
+}
+
+// notPaid reports whether m (raw, lowercased) says the money hasn't gone
+// yet. "haven't paid" always does. "will send" and "haven't sent" don't
+// when they're about the screenshot and a paid word stands outside them:
+// "paid, will send ss" is paid, "haven't sent the screenshot" isn't.
+func notPaid(m msgWords, raw string) bool {
+	if notPaidWords.in(m) {
+		return true
+	}
+	if !notSentWords.in(m) {
+		return false
+	}
+	return !screenshotWords.in(m) || !paidWords.in(words(notSentRe.ReplaceAllString(raw, " ")))
 }
 
 // wantsOtherMeal reports whether in names meals and meal isn't one of them.
@@ -256,8 +312,29 @@ var (
 	notOfferContext = newVocab("got it for", "got for", "got one for", "already got", "alrdy got", "got it already", "got already",
 		"sold", "bought", "buyed", "purchased", "paid", "sent", "sending", "transferred", "getting", "selling",
 		"norm", "milra", "milrha", "mil", "people", "someone", "somebody", "others", "everyone", "group", "roll", "number", "no.", "phone")
-	paidWords = newVocab("paid", "payed", "sent", "transferred", "dn", "payment done", "money sent", "done paying", "sent money", "sending money",
+	// "dn" is in okWords: like "done", it means paid only once agreed.
+	paidWords = newVocab("paid", "payed", "sent", "transferred", "payment done", "money sent", "done paying", "sent money", "sending money",
 		"paid via", "paid using", "sent it")
+	// notPaidWords say the money hasn't gone. notSentWords say the same
+	// unless they're about the screenshot: "paid, will send ss" is paid.
+	notPaidWords = newVocab("not paid", "not transferred", "not yet paid", "havent paid", "haven't paid", "didnt pay", "didn't pay",
+		"did not pay", "will pay", "will transfer", "havent transferred", "haven't transferred", "not yet transferred",
+		"didnt transfer", "didn't transfer", "not paying")
+	notSentWords = newVocab("not sent", "not yet sent", "havent sent", "haven't sent", "didnt send", "didn't send", "did not send",
+		"will send", "not sending")
+	notSentRe       = regexp.MustCompile(`\b(?:not\s+(?:yet\s+)?sent|haven'?t\s+sent|didn'?t\s+send|did\s+not\s+send|will\s+send|not\s+sending)\b`)
+	screenshotWords = newVocab("ss", "screenshot", "screenshots", "screen shot", "sc", "receipt", "proof")
+	// timeAgo is a number that is a time, not an amount: the "2 min" in
+	// "transferred 2 min ago". durationUnitRe has already taken out the
+	// longer units ("5 mins", "1 hr").
+	timeAgo = regexp.MustCompile(`\b\d+\s*(?:s|m|min|h)\b`)
+	// paidDecimal is an amount with paise on a paid message, which
+	// digitNumbers skips: "paid 20.00".
+	paidDecimal = regexp.MustCompile(`\b(\d{1,3})\.(\d{1,2})\b`)
+	// paidClock is a clock time on a paid message, not an amount: any
+	// "12:30", one with am/pm ("1.15pm"), or "at 12.30" with an hour of 1
+	// to 12 and minutes other than 00. "@20.00" and "at 10.00" are amounts.
+	paidClock = regexp.MustCompile(`\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}\.\d{2}\s*[ap]\.?m\b\.?|\b(?:at|around|by)\s+(?:0?[1-9]|1[0-2])\.(?:[1-5]\d|0[1-9])\b`)
 	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",
@@ -476,6 +553,15 @@ func explicitGotItBought(m msgWords) bool {
 func parseBuyer(text string) intent {
 	clean := stripQuotedLines(text)
 	in := parseIntent(clean)
+	if in.offer == 0 {
+		// The same currency split parseKind does: "20.00rs", "rs20.00".
+		lower := strings.ReplaceAll(strings.ToLower(clean), "₹", " rs ")
+		lower = currencyBefore.ReplaceAllString(currencyAfter.ReplaceAllString(lower, "$1 $2 "), "$1 $2")
+		if d := paidDecimal.FindStringSubmatch(paidClock.ReplaceAllString(lower, " ")); d != nil {
+			in.decimal, _ = strconv.Atoi(d[1])
+			in.decimalPaise = strings.Trim(d[2], "0") != ""
+		}
+	}
 	m := words(clean)
 	for _, meal := range []string{"breakfast", "lunch", "snacks", "dinner"} {
 		if mealWords[meal].in(m) {
@@ -558,8 +644,32 @@ func parseKind(text string) intent {
 
 	droppedNumbers := false
 	if notOfferContext.in(m) {
-		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) {
-			return intent{kind: intentPaid}
+		decimals := paidDecimal.FindAllStringSubmatch(numRaw, -1)
+		if (len(numbers) > 0 || len(decimals) > 0) && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaid(m, raw) {
+			// "sent 20": the amount, so a paid message naming another
+			// price than the quote doesn't agree the quote. In "sent 20
+			// 2 min ago" the 2 is a time, and so is "at 12.30".
+			rest := timeAgo.ReplaceAllString(paidClock.ReplaceAllString(numRaw, " "), " ")
+			decimals := paidDecimal.FindAllStringSubmatch(rest, -1)
+			var restWords []string
+			for _, w := range wordRe.FindAllString(rest, -1) {
+				if w = strings.Trim(w, "'"); w != "" {
+					restWords = append(restWords, w)
+				}
+			}
+			amounts := append(digitNumbers(rest), wordNumbers(restWords)...)
+			unclear := false
+			for _, d := range decimals {
+				// "20.00" is ₹20; "20.50" isn't a price the bot quotes.
+				n, _ := strconv.Atoi(d[1])
+				amounts = append(amounts, n)
+				unclear = unclear || strings.Trim(d[2], "0") != ""
+			}
+			if len(amounts) == 0 {
+				return intent{kind: intentPaid, multi: hasMulti}
+			}
+			n, ok := pickNumber(amounts, rest, m)
+			return intent{kind: intentPaid, offer: n, paidUnclear: !ok || unclear, multi: hasMulti}
 		}
 		droppedNumbers = len(numbers) > 0
 		numbers = nil
@@ -574,8 +684,8 @@ func parseKind(text string) intent {
 
 	buyingMore := wantsAnother.in(m) && !negatedAnother.in(m)
 	switch {
-	case paidMark || paidWords.in(m):
-		return intent{kind: intentPaid}
+	case (paidMark || paidWords.in(m)) && !notPaid(m, raw):
+		return intent{kind: intentPaid, multi: hasMulti}
 	case passWords.in(m) || notInterested(m.words):
 		return intent{kind: intentPass, bought: boughtWords.in(m)}
 	case !buyingMore && (boughtPassWords.in(m) || explicitGotItBought(m)):

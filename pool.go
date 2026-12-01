@@ -11,6 +11,7 @@ import (
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
 	"messwa/internal/config"
@@ -412,7 +413,7 @@ func (m *sellManager) passOn(ctx context.Context, t store.SellTask) map[string]b
 			agreed = paise(b.Agreed)
 		}
 		m.notePassed(ctx, t.ID, to, b.Peer, agreed)
-		m.adoptPassed(ctx, to, b.Peer)
+		m.adoptPassed(ctx, to, b.Peer, time.Time{}, nil)
 	}
 	return moved
 }
@@ -426,7 +427,14 @@ func (m *sellManager) notePassed(ctx context.Context, from, to int64, peer strin
 
 // adoptPassed gives a running task the buyer just passed to it. A task not
 // running yet finds them in the store when it starts.
-func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string) {
+// negotiating reports whether task id is running with a negotiation that
+// can adopt a passed buyer.
+func (m *sellManager) negotiating(id int64) bool {
+	rt := m.runningTask(id)
+	return rt != nil && rt.neg.Load() != nil
+}
+
+func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string, claimedAt time.Time, shots []*events.Message) {
 	rt := m.runningTask(to)
 	if rt == nil {
 		return
@@ -447,7 +455,7 @@ func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string) {
 	}
 	for _, b := range buyers {
 		if b.Peer == peer {
-			n.adopt(b)
+			n.adopt(b, claimedAt, shots)
 			return
 		}
 	}
