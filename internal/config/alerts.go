@@ -86,6 +86,17 @@ func ParseAlertKinds(in []string) ([]string, error) {
 	return out, nil
 }
 
+// AlertKind is the alerts.kinds entry that switches alerts for an
+// attention item kind. A payment check rides on "delivery" (QR checks):
+// both ask you to check a QR that went out, and saved kind lists written
+// before payment checks existed keep alerting on them.
+func AlertKind(kind string) string {
+	if kind == "payment" {
+		return "delivery"
+	}
+	return kind
+}
+
 // AllowsKind reports whether kind is enabled in Alerts.Kinds.
 func (a Alerts) AllowsKind(kind string) bool {
 	return slices.Contains(a.Kinds, kind)

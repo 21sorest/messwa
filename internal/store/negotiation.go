@@ -271,8 +271,13 @@ func (s *Store) SkipSellTaskBuyer(ctx context.Context, id int64, peer, note stri
 	return err
 }
 
+// RefundUnknown is the refund recorded for a payment whose amount WhatsApp
+// didn't show: the buyer is owed whatever they sent.
+const RefundUnknown = "unknown"
+
 // RefundSellTaskBuyer records a payment the bot could not honour, so the
-// status tells you to send it back, and parks the buyer.
+// status tells you to send it back, and parks the buyer. amount is INR, or
+// RefundUnknown.
 func (s *Store) RefundSellTaskBuyer(ctx context.Context, id int64, peer, amount, note string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET refund=?,note=?,
  state=CASE WHEN state IN ('queued','negotiating','agreed','timed_out') THEN 'parked' ELSE state END
@@ -339,9 +344,9 @@ func (s *Store) ClaimTaskSale(ctx context.Context, taskID int64, d Delivery, p P
 	if !p.At.IsZero() {
 		paidAt = p.At.Unix()
 	}
-	r, err := tx.ExecContext(ctx, `INSERT INTO qr_deliveries(date,meal,peer,amount,image_hash,armed_at,state,payment_id,message_id,paid_at,buyer_name,mess,diet,extra,task_id)
- VALUES(?,?,?,?,?,?,'sending',?,?,?,?,?,?,?,?) ON CONFLICT(date,meal) DO NOTHING`,
-		d.Date, d.Meal, d.Peer, d.Amount, d.ImageHash, d.ArmedAt.Unix(), p.ID, messageID, paidAt, p.BuyerName, d.Mess, d.Diet, d.Extra, taskID)
+	r, err := tx.ExecContext(ctx, `INSERT INTO qr_deliveries(date,meal,peer,amount,image_hash,armed_at,state,payment_id,message_id,paid_at,buyer_name,mess,diet,extra,task_id,payment_kind)
+ VALUES(?,?,?,?,?,?,'sending',?,?,?,?,?,?,?,?,?) ON CONFLICT(date,meal) DO NOTHING`,
+		d.Date, d.Meal, d.Peer, d.Amount, d.ImageHash, d.ArmedAt.Unix(), p.ID, messageID, paidAt, p.BuyerName, d.Mess, d.Diet, d.Extra, taskID, p.Kind)
 	if err != nil {
 		return false, err
 	}

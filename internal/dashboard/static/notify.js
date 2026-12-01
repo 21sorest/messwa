@@ -21,7 +21,7 @@ const NOTIFY_KINDS = [
   ['blocked', 'Blocked sales', 'red'],
   ['schedule', 'Schedules', 'red'],
   ['whatsapp', 'WhatsApp offline', 'red'],
-  ['delivery', 'QR checks', 'egg'],
+  ['delivery', 'QR and payment checks', 'egg'],
   ['post', 'Not posted', 'egg'],
   ['rule', 'Rules', 'egg'],
 ];
