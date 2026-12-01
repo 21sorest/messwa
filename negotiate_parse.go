@@ -196,7 +196,10 @@ func combineIntents(texts []string) intent {
 		if !out.multi && burstMulti {
 			out.multi = true
 		}
-	} else if !hasOffer && out.kind != intentPass && out.kind != intentPaid {
+	} else if out.kind == intentPaid {
+		// "paid 30 for both": a claim for two meals, whatever the burst.
+		out.multi = out.multi || burstMulti
+	} else if !hasOffer && out.kind != intentPass {
 		out.multi = burstMulti
 	}
 	if out.kind == intentPaid {
@@ -661,10 +664,10 @@ func parseKind(text string) intent {
 				unclear = unclear || strings.Trim(d[2], "0") != ""
 			}
 			if len(amounts) == 0 {
-				return intent{kind: intentPaid}
+				return intent{kind: intentPaid, multi: hasMulti}
 			}
 			n, ok := pickNumber(amounts, rest, m)
-			return intent{kind: intentPaid, offer: n, paidUnclear: !ok || unclear}
+			return intent{kind: intentPaid, offer: n, paidUnclear: !ok || unclear, multi: hasMulti}
 		}
 		droppedNumbers = len(numbers) > 0
 		numbers = nil
@@ -680,7 +683,7 @@ func parseKind(text string) intent {
 	buyingMore := wantsAnother.in(m) && !negatedAnother.in(m)
 	switch {
 	case (paidMark || paidWords.in(m)) && !notPaid(m, raw):
-		return intent{kind: intentPaid}
+		return intent{kind: intentPaid, multi: hasMulti}
 	case passWords.in(m) || notInterested(m.words):
 		return intent{kind: intentPass, bought: boughtWords.in(m)}
 	case !buyingMore && (boughtPassWords.in(m) || explicitGotItBought(m)):

@@ -280,6 +280,10 @@ func (h haggle) decide(st haggleState, in intent, now time.Time, competing bool)
 		s.passFrom = a
 		return s
 	case intentPaid:
+		if in.multi {
+			// "paid 30 for both": they may have paid for two meals.
+			return step{next: st, park: "says they paid for more than one meal; check the chat"}
+		}
 		if priced && !in.paidUnclear && (in.offer == 0 || in.offer == a) {
 			// "transferred" right after a quote: they took that price and
 			// paid it, so agree it and let the payment turn look for proof.
@@ -2665,8 +2669,9 @@ func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amo
 }
 
 // drop forgets a buyer passed to another task in the pool, and returns
-// the images they sent since the bot's last price. Once ended, the session
-// keeps no more, so none falls between the two tasks.
+// the images they sent since the bot's last price, taken under the lock
+// that ends the session so none is added after. One that arrives before
+// the other task adopts them is missed there, and its turn asks for it.
 func (n *negotiation) drop(peer types.JID) []*events.Message {
 	var shots []*events.Message
 	n.mu.Lock()

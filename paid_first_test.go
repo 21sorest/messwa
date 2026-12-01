@@ -59,6 +59,12 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 			t.Errorf("%q = %+v, want paid with no amount", text, in)
 		}
 	}
+	// A payment for more than one meal goes to you.
+	for _, burst := range [][]string{{"paid 30 for both"}, {"sent 60 for 2 meals"}, {"2 meals", "transferred"}} {
+		if s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false); s.park == "" || s.agree != 0 {
+			t.Errorf("%q after a ₹30 quote: %+v, want it parked for you", burst, s)
+		}
+	}
 	// "dn" is "done": a yes to the price, not a payment.
 	if s = h.decide(quoted, combineIntents([]string{"dn"}), end.Add(-4*time.Hour), false); s.agree != 30 || s.paidClaim {
 		t.Errorf("dn after a ₹30 quote: %+v, want a plain agreement", s)
