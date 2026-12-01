@@ -2148,7 +2148,10 @@ func (ss *session) agreeLocked(st step) handled {
 		if st.paidClaim {
 			claimedAt = time.Now()
 		}
-		if n.passAgreed(ctx, ss, to, amount, next, started, claimedAt) {
+		// A meal not negotiating yet would restore them as a plain agreed
+		// buyer and ask them to pay again; the honoured check below parks
+		// them for you instead.
+		if (claimedAt.IsZero() || n.m.negotiating(to)) && n.passAgreed(ctx, ss, to, amount, next, started, claimedAt) {
 			return handledEnded
 		}
 	}
@@ -2643,8 +2646,11 @@ func (n *negotiation) adopt(b store.SellBuyer, claimedAt time.Time) {
 		if a, err := store.ParsePaise(b.Agreed); err == nil {
 			n.pay.setPriority(peer, a)
 		}
+		// A new agreement here, as in agreeLocked: nothing from an earlier
+		// turn on this task carries over.
+		ss.late, ss.lapsed, ss.lateShots, ss.paidClaim = false, false, nil, false
+		ss.claimedAt, ss.imaged = time.Time{}, false
 		if !claimedAt.IsZero() {
-			// As agreeLocked does for a paid-claim agreement.
 			ss.paidClaim, ss.latePaid, ss.claimedAt = true, true, claimedAt
 			n.pay.setPriority(peer, math.MaxInt64)
 		}

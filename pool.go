@@ -426,6 +426,13 @@ func (m *sellManager) notePassed(ctx context.Context, from, to int64, peer strin
 
 // adoptPassed gives a running task the buyer just passed to it. A task not
 // running yet finds them in the store when it starts.
+// negotiating reports whether task id is running with a negotiation that
+// can adopt a passed buyer.
+func (m *sellManager) negotiating(id int64) bool {
+	rt := m.runningTask(id)
+	return rt != nil && rt.neg.Load() != nil
+}
+
 func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string, claimedAt time.Time) {
 	rt := m.runningTask(to)
 	if rt == nil {

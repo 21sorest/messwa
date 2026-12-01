@@ -31,7 +31,8 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	quoted := haggleState{ask: 30, botMsgs: 1, quoted: []int{30}}
 	// A paid message naming another amount, in the message or the burst,
 	// isn't a yes to the quote.
-	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}, {"paid 20", "transferred"}, {"sent 20 and 15"}} {
+	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}, {"paid 20", "transferred"}, {"sent 20 and 15"},
+		{"sent 20 2 min ago"}, {"paid 20 5 mins ago"}} {
 		s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false)
 		if s.agree != 0 || !s.paidClaim {
 			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
@@ -41,13 +42,14 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 		t.Errorf("sent 30 after a ₹30 quote: %+v, want agreed with the claim", s)
 	}
 	// Not paid yet isn't paid.
-	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30", "haven't transferred yet", "not sending 30", "not sent yet ✅"} {
+	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30", "haven't transferred yet", "not sending 30", "not sent yet ✅",
+		"not paid yet, will send ss once done", "haven't paid yet, will send screenshot"} {
 		if in := parseBuyer(text); in.kind == intentPaid {
 			t.Errorf("%q = %+v, want not paid", text, in)
 		}
 	}
 	// About the screenshot, or a time: still paid, with no amount.
-	for _, text := range []string{"paid, will send ss", "transferred will send screenshot", "paid haven't sent ss yet", "transferred 2 min ago", "transferred 10 min ago", "sent 1 sec"} {
+	for _, text := range []string{"paid, will send ss", "transferred will send screenshot", "paid haven't sent ss yet", "transferred 2 min ago", "transferred 10 min ago", "sent 1 sec", "transferred 5 mins ago"} {
 		if in := parseBuyer(text); in.kind != intentPaid || in.offer != 0 {
 			t.Errorf("%q = %+v, want paid with no amount", text, in)
 		}

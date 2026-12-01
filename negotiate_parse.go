@@ -194,9 +194,10 @@ func combineIntents(texts []string) intent {
 }
 
 // notPaid reports whether m says the money hasn't gone yet. "will send" and
-// "haven't sent" about the screenshot don't count.
+// "haven't sent" about the screenshot don't count; "haven't paid" always
+// does.
 func notPaid(m msgWords) bool {
-	return notPaidWords.in(m) && !screenshotWords.in(m)
+	return notPaidWords.in(m) || notSentWords.in(m) && !screenshotWords.in(m)
 }
 
 // wantsOtherMeal reports whether in names meals and meal isn't one of them.
@@ -284,16 +285,18 @@ var (
 	// "dn" is in okWords: like "done", it means paid only once agreed.
 	paidWords = newVocab("paid", "payed", "sent", "transferred", "payment done", "money sent", "done paying", "sent money", "sending money",
 		"paid via", "paid using", "sent it")
-	// notPaidWords keep "not sent yet" and "will send" from reading as paid,
+	// notPaidWords say the money hasn't gone. notSentWords say the same
 	// unless they're about the screenshot: "paid, will send ss" is paid.
-	notPaidWords = newVocab("not sent", "not paid", "not transferred", "not yet sent", "not yet paid", "havent sent", "haven't sent",
-		"havent paid", "haven't paid", "didnt send", "didn't send", "didnt pay", "didn't pay", "did not send", "did not pay",
-		"will send", "will pay", "will transfer", "havent transferred", "haven't transferred", "not yet transferred",
-		"didnt transfer", "didn't transfer", "not sending", "not paying")
+	notPaidWords = newVocab("not paid", "not transferred", "not yet paid", "havent paid", "haven't paid", "didnt pay", "didn't pay",
+		"did not pay", "will pay", "will transfer", "havent transferred", "haven't transferred", "not yet transferred",
+		"didnt transfer", "didn't transfer", "not paying")
+	notSentWords = newVocab("not sent", "not yet sent", "havent sent", "haven't sent", "didnt send", "didn't send", "did not send",
+		"will send", "not sending")
 	screenshotWords = newVocab("ss", "screenshot", "screenshots", "screen shot", "sc", "receipt", "proof")
-	// timeAgo follows a number that is a time, not an amount:
-	// "transferred 2 min ago".
-	timeAgo   = regexp.MustCompile(`\b\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b|\bago\b`)
+	// timeAgo is a number that is a time, not an amount: the "2 min" in
+	// "transferred 2 min ago". durationUnitRe has already taken out the
+	// longer units ("5 mins", "1 hr").
+	timeAgo   = regexp.MustCompile(`\b\d+\s*(?:s|m|min|h)\b`)
 	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",
@@ -596,12 +599,20 @@ func parseKind(text string) intent {
 	if notOfferContext.in(m) {
 		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaid(m) {
 			// "sent 20": the amount, so a paid message naming another
-			// price than the quote doesn't agree the quote. "sent 2 min
-			// ago" names a time.
-			if timeAgo.MatchString(numRaw) {
+			// price than the quote doesn't agree the quote. In "sent 20
+			// 2 min ago" the 2 is a time.
+			rest := timeAgo.ReplaceAllString(numRaw, " ")
+			var restWords []string
+			for _, w := range wordRe.FindAllString(rest, -1) {
+				if w = strings.Trim(w, "'"); w != "" {
+					restWords = append(restWords, w)
+				}
+			}
+			amounts := append(digitNumbers(rest), wordNumbers(restWords)...)
+			if len(amounts) == 0 {
 				return intent{kind: intentPaid}
 			}
-			n, ok := pickNumber(numbers, numRaw, m)
+			n, ok := pickNumber(amounts, rest, m)
 			return intent{kind: intentPaid, offer: n, paidUnclear: !ok}
 		}
 		droppedNumbers = len(numbers) > 0
