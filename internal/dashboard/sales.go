@@ -40,7 +40,8 @@ type salesState struct {
 	Market   []mealMarket `json:"market"`
 	Month    month        `json:"month"`
 	// Portal says why registrations are missing. Empty when they loaded.
-	Portal string `json:"portal,omitempty"`
+	Portal    string `json:"portal,omitempty"`
+	portalErr error  // raw error behind Portal, for internal callers like SellReminders
 	// Owner is true for admins, who see the linked WhatsApp account's
 	// sales. Everyone else sees only their own registrations.
 	Owner bool `json:"owner"`
@@ -414,7 +415,17 @@ func salesHandler(cfg *config.Config, srv *mcpserver.Server, cache *regCache) ht
 // buildSales is the sales page for user u. Registrations come from u's own
 // mess API key. Sales belong to the linked WhatsApp account, so only admins
 // get them.
+type salesOpts struct {
+	skipBill     bool            // omit portal.Bill lookup
+	onlyDates    bool            // read registrations only for today..tomorrow instead of the full ledger window
+	extrasFilter map[string]bool // when non-nil, only fetch portal extras for these "date|meal" keys
+}
+
 func buildSales(ctx context.Context, cfg *config.Config, srv *mcpserver.Server, cache *regCache, u *accounts.User) (salesState, error) {
+	return buildSalesWith(ctx, cfg, srv, cache, u, salesOpts{})
+}
+
+func buildSalesWith(ctx context.Context, cfg *config.Config, srv *mcpserver.Server, cache *regCache, u *accounts.User, opts salesOpts) (salesState, error) {
 	loc := cfg.Location()
 	now := srv.Now()
 	local := now.In(loc)
@@ -589,11 +600,13 @@ func buildSales(ctx context.Context, cfg *config.Config, srv *mcpserver.Server, 
 		out.Sales = append(out.Sales, s)
 	}
 
-	if b, err := cache.bill(ctx, u.ID, local.Year(), int(local.Month())); err != nil {
-		out.Month.BillErr = err.Error()
-	} else {
-		out.Month.Bill = &bill{Availed: float64(b.Availed) / 100, Projected: float64(b.Projected) / 100}
-		out.Month.Fee = float64(b.Total()) / 100
+	if !opts.skipBill {
+		if b, err := cache.bill(ctx, u.ID, local.Year(), int(local.Month())); err != nil {
+			out.Month.BillErr = err.Error()
+		} else {
+			out.Month.Bill = &bill{Availed: float64(b.Availed) / 100, Projected: float64(b.Projected) / 100}
+			out.Month.Fee = float64(b.Total()) / 100
+		}
 	}
 
 	kept, err := srv.KeptMeals(ctx, u.ID)
@@ -601,14 +614,19 @@ func buildSales(ctx context.Context, cfg *config.Config, srv *mcpserver.Server, 
 		return out, err
 	}
 	regs := map[string][]portal.Registration{}
+	regFrom := ymd(from)
 	// Owners can plan registered meals over the next four weeks.
 	to := ymd(today)
-	if out.Owner {
+	if opts.onlyDates {
+		regFrom = ymd(today)
+		to = ymd(today.AddDate(0, 0, 1))
+	} else if out.Owner {
 		to = ymd(today.AddDate(0, 0, 27))
 	}
-	rows, err := cache.get(ctx, u.ID, ymd(from), to)
+	rows, err := cache.get(ctx, u.ID, regFrom, to)
 	if err != nil {
 		out.Portal = err.Error()
+		out.portalErr = err
 	}
 	for _, r := range rows {
 		if !r.Cancelled() {
@@ -624,7 +642,10 @@ func buildSales(ctx context.Context, cfg *config.Config, srv *mcpserver.Server, 
 	wantExtras := map[string][2]string{}
 	for _, r := range rows {
 		if r.Date == todayStr || r.Date == tomorrowStr {
-			wantExtras[r.Date+"|"+r.Meal] = [2]string{r.Date, r.Meal}
+			k := r.Date + "|" + r.Meal
+			if opts.extrasFilter == nil || opts.extrasFilter[k] {
+				wantExtras[k] = [2]string{r.Date, r.Meal}
+			}
 		}
 	}
 	for _, mp := range []map[string]struct{}{
@@ -632,7 +653,9 @@ func buildSales(ctx context.Context, cfg *config.Config, srv *mcpserver.Server, 
 	} {
 		for k := range mp {
 			if d, m, ok := strings.Cut(k, "|"); ok && d >= todayStr {
-				wantExtras[k] = [2]string{d, m}
+				if opts.extrasFilter == nil || opts.extrasFilter[k] {
+					wantExtras[k] = [2]string{d, m}
+				}
 			}
 		}
 	}

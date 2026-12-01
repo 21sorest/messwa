@@ -15,7 +15,11 @@ test('a tapped push keeps its item through sign-in', () => {
   assert.equal(nextPage('', '#attn-3f9a'), './#attn-3f9a');
   assert.equal(nextPage('?next=sales.html', '#attn-meal%7C2026-11-26'), 'sales.html#attn-meal%7C2026-11-26');
   // Any other hash is dropped.
-  for (const bad of ['#notify', '#attn-', '#attn-<img src=x>', '#attn-a b', '#attn-x"y', '#javascript:alert(1)', '#attn-' + 'a'.repeat(300)]) {
+  // A sell reminder or sale opens the sales page on that meal.
+  assert.equal(nextPage('?next=sales.html', '#sell=2026-11-30%7Clunch'), 'sales.html#sell=2026-11-30%7Clunch');
+  assert.equal(nextPage('?next=sales.html', '#sell=2026-11-30%7Cdinner%23e1'), 'sales.html#sell=2026-11-30%7Cdinner%23e1');
+  assert.equal(nextPage('?next=sales.html', '#extras=2026-11-30%7Cdinner'), 'sales.html#extras=2026-11-30%7Cdinner');
+  for (const bad of ['#sell=', '#extras=', '#sell=<x>', '#sell=a b', '#notify', '#attn-', '#attn-<img src=x>', '#attn-a b', '#attn-x"y', '#javascript:alert(1)', '#attn-' + 'a'.repeat(300)]) {
     assert.equal(nextPage('', bad), './', bad);
   }
 });

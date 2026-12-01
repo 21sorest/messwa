@@ -173,10 +173,11 @@ func (s *Store) RecordAlertSentBatch(ctx context.Context, userID int64, channel 
 	return tx.Commit()
 }
 
-// RecordAlertOutcome persists a non-sent delivery outcome (AlertOffline or
-// AlertFailed) for itemIDs on channel. Existing AlertSent rows are left alone.
-// Attempts counts actual failed sends (AlertFailed) only, so offline checks
-// never exhaust the send-retry budget.
+// RecordAlertOutcome persists a delivery outcome (AlertOffline, AlertFailed,
+// or AlertSent for standalone notices that don't consume alert_sends) for
+// itemIDs on channel. Existing AlertSent rows are left alone. Attempts counts
+// actual failed sends (AlertFailed) only, so offline checks never exhaust the
+// send-retry budget.
 func (s *Store) RecordAlertOutcome(ctx context.Context, userID int64, channel string, itemIDs []string, status AlertStatus, detail string, retryAfter, at time.Time) error {
 	if len(itemIDs) == 0 {
 		return nil
