@@ -198,3 +198,59 @@ func TestSoldReplyStopsFifteenMinutesAfterSale(t *testing.T) {
 		}
 	})
 }
+
+// A buyer who timed out of an earlier task that day still hears the sold
+// line when they first reply to a later offer that has sold.
+func TestSoldReplyAfterTimeoutOnAnotherTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.negotiatingManager(ctx, 40)
+		first, err := m.Start(ctx, 0, f.date, "lunch", 50, 60, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerB, "40"))
+		settle()
+		time.Sleep(f.silence() + time.Second)
+		synctest.Wait()
+		if b := buyerState(t, f, first, buyerB); b.State != store.BuyerTimedOut {
+			t.Fatalf("B = %+v", b)
+		}
+		if err := m.Cancel(ctx, first, false); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		second, err := m.Start(ctx, 0, f.date, "lunch", 30, 30, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		var offer string
+		for _, msg := range f.conn.messages() {
+			if msg.to == f.group {
+				offer = msg.id
+			}
+		}
+		f.conn.emit(replyTo(buyerA, f.group, offer, "buy"))
+		settle()
+		f.conn.emit(paymentOf(buyerA, "pay-a", "30.00", time.Now()))
+		synctest.Wait()
+		if task := f.task(second); task.State != store.TaskSold {
+			t.Fatalf("task = %+v", task)
+		}
+		time.Sleep(time.Second)
+		before := len(sentTo(f.conn.messages(), buyerB))
+		f.conn.emit(replyTo(buyerB, f.group, offer, "buy"))
+		settle()
+		if got := texts(sentTo(f.conn.messages(), buyerB))[before:]; len(got) != 1 || !isSold(f.cfg, got[0]) {
+			t.Fatalf("B got %q", got)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}

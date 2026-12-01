@@ -240,10 +240,8 @@ func (m *sellManager) answerLate(e *events.Message) {
 	if active {
 		return
 	}
-	if len(late) == 0 {
-		m.answerSoldReply(ctx, e, peer)
-		return
-	}
+	// Timeouts from other meals that day don't get in the way of a sold
+	// reply to the offer this message is about.
 	for _, lb := range late {
 		t := lb.Task
 		if !negotiates(t) || t.State != store.TaskSold || t.EndedAt.IsZero() || !time.Now().Before(t.EndedAt.Add(store.SoldReplyWindow)) {
@@ -271,6 +269,7 @@ func (m *sellManager) answerLate(e *events.Message) {
 		m.event(ctx, store.SellEvent{TaskID: t.ID, Peer: lb.Peer, Kind: store.EventToldSold, Text: "wrote after timing out"})
 		return
 	}
+	m.answerSoldReply(ctx, e, peer)
 }
 
 // Start checks the registration, records the task and starts selling in

@@ -27,7 +27,7 @@ func (m *sellManager) answerSoldReply(ctx context.Context, e *events.Message, pe
 	}
 	if quote == "" {
 		for _, t := range tasks {
-			if t.State == store.TaskActive && time.Now().Before(t.EndsAt) && newOfferTopic(m.cfg, t.Mess, baseMeal(t.Meal), "").asksAbout(dmText(e.Message)) {
+			if t.State == store.TaskActive && time.Now().Before(t.EndsAt) && newOfferTopicForExtra(m.cfg, t.Mess, t.Diet, baseMeal(t.Meal), t.Extra, "").asksAbout(dmText(e.Message)) {
 				return
 			}
 		}
@@ -52,7 +52,7 @@ func (m *sellManager) answerSoldReply(ctx context.Context, e *events.Message, pe
 			}
 		}
 		if m.cfg.Live().Sell.AcceptPlainDMs {
-			o.acceptPlainDMs(newPlainDMs(m.cfg, m.st, m.log, t.Mess, baseMeal(t.Meal), ""))
+			o.acceptPlainDMs(newPlainDMsForExtra(m.cfg, m.st, m.log, t.Mess, t.Diet, baseMeal(t.Meal), t.Extra, ""))
 		}
 		if _, matches := o.buyer(ctx, m.conn, e); !matches {
 			continue
