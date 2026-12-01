@@ -40,8 +40,14 @@ type intent struct {
 	// paidUnclear marks an intentPaid naming amounts the bot can't pick
 	// one from ("sent 20 and 15"), so it can't be the quote.
 	paidUnclear bool
-	firm        bool // "45 final", "max 45", "last 45", "can't go above 50"
-	done        bool // intentOK from "done" or "dn", which also means "paid" once agreed
+	// decimal is a "20.00" amount in a message with no offer, which the
+	// offer parser skips; decimalPaise marks one with paise ("30.50").
+	// A paid claim in the same burst ("20.00" then "transferred") is for
+	// that amount, not the quote.
+	decimal      int
+	decimalPaise bool
+	firm         bool // "45 final", "max 45", "last 45", "can't go above 50"
+	done         bool // intentOK from "done" or "dn", which also means "paid" once agreed
 	// upi marks a buyer who has no WhatsApp Pay or names a UPI app ("i
 	// can do upi", "dont have whatsapp pay", "send qr"): a payment to the
 	// number or UPI QR they can screenshot.
@@ -153,6 +159,13 @@ func combineIntents(texts []string) intent {
 		}
 		if (in.kind == intentPaid || in.kind == intentOffer) && in.offer > 0 {
 			burstAmounts[in.offer] = true
+		}
+		if in.decimal > 0 {
+			burstAmounts[in.decimal] = true
+			paidUnclear = paidUnclear || in.decimalPaise
+			if lastOffer == 0 || in.kind == intentPaid {
+				lastOffer = in.decimal
+			}
 		}
 		if in.kind == intentOffer {
 			hasOffer = true
@@ -537,6 +550,13 @@ func explicitGotItBought(m msgWords) bool {
 func parseBuyer(text string) intent {
 	clean := stripQuotedLines(text)
 	in := parseIntent(clean)
+	if in.offer == 0 {
+		lower := strings.ToLower(clean)
+		if d := paidDecimal.FindStringSubmatch(paidClock.ReplaceAllString(lower, " ")); d != nil {
+			in.decimal, _ = strconv.Atoi(d[1])
+			in.decimalPaise = strings.Trim(d[2], "0") != ""
+		}
+	}
 	m := words(clean)
 	for _, meal := range []string{"breakfast", "lunch", "snacks", "dinner"} {
 		if mealWords[meal].in(m) {
