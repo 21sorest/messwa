@@ -38,7 +38,7 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
 		}
 	}
-	for _, text := range []string{"sent 30", "paid 30.00", "paid rs 30"} {
+	for _, text := range []string{"sent 30", "paid 30.00", "paid rs 30", "paid 30.00 at 12.30", "sent 30 at 12:30pm", "transferred at 12:30", "paid 30 @ 1.15pm"} {
 		if s = h.decide(quoted, combineIntents([]string{text}), end.Add(-4*time.Hour), false); s.agree != 30 || !s.paidClaim {
 			t.Errorf("%q after a ₹30 quote: %+v, want agreed with the claim", text, s)
 		}

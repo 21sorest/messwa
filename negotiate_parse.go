@@ -300,7 +300,10 @@ var (
 	// paidDecimal is an amount with paise on a paid message, which
 	// digitNumbers skips: "paid 20.00".
 	paidDecimal = regexp.MustCompile(`\b(\d{1,3})\.(\d{1,2})\b`)
-	passWords   = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
+	// paidClock is a clock time on a paid message: "at 12.30", "12:30",
+	// "1.15pm". It isn't an amount.
+	paidClock = regexp.MustCompile(`\b(?:at|around|by)\s+\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\b\.?)?|@\s*\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}\.\d{2}\s*[ap]\.?m\b\.?`)
+	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",
 		"not req", "not reqd", "no req", "nt req", "not reqired",
@@ -604,8 +607,9 @@ func parseKind(text string) intent {
 		if (len(numbers) > 0 || len(decimals) > 0) && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaid(m) {
 			// "sent 20": the amount, so a paid message naming another
 			// price than the quote doesn't agree the quote. In "sent 20
-			// 2 min ago" the 2 is a time.
-			rest := timeAgo.ReplaceAllString(numRaw, " ")
+			// 2 min ago" the 2 is a time, and so is "at 12.30".
+			rest := timeAgo.ReplaceAllString(paidClock.ReplaceAllString(numRaw, " "), " ")
+			decimals := paidDecimal.FindAllStringSubmatch(rest, -1)
 			var restWords []string
 			for _, w := range wordRe.FindAllString(rest, -1) {
 				if w = strings.Trim(w, "'"); w != "" {
