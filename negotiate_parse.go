@@ -554,7 +554,9 @@ func parseBuyer(text string) intent {
 	clean := stripQuotedLines(text)
 	in := parseIntent(clean)
 	if in.offer == 0 {
-		lower := strings.ToLower(clean)
+		// The same currency split parseKind does: "20.00rs", "rs20.00".
+		lower := strings.ReplaceAll(strings.ToLower(clean), "₹", " rs ")
+		lower = currencyBefore.ReplaceAllString(currencyAfter.ReplaceAllString(lower, "$1 $2 "), "$1 $2")
 		if d := paidDecimal.FindStringSubmatch(paidClock.ReplaceAllString(lower, " ")); d != nil {
 			in.decimal, _ = strconv.Atoi(d[1])
 			in.decimalPaise = strings.Trim(d[2], "0") != ""
