@@ -74,7 +74,7 @@ func deliverQR(ctx context.Context, cfg *config.Config, log *slog.Logger, args [
 		if overrides.paymentImages != nil {
 			sell.AcceptPaymentImages = *overrides.paymentImages
 		}
-		sell.UPI = cfg.Sell.UPI
+		sell.UPI, sell.PayeeName = cfg.Sell.UPI, cfg.Sell.PayeeName
 		sell.AcceptUnreadablePayments = cfg.Sell.AcceptUnreadablePayments
 		if overrides.unreadable != nil {
 			sell.AcceptUnreadablePayments = *overrides.unreadable
@@ -128,11 +128,14 @@ func deliverQR(ctx context.Context, cfg *config.Config, log *slog.Logger, args [
 	s := &sale{
 		log: log, loc: cfg.Location(), date: *date, meal: *meal, end: slot.End, cfg: cfg,
 		image: data, testImage: *qr == "", imageHash: fmt.Sprintf("%x", sha256.Sum256(data)),
-		diagnostics: *diagnostics, assumeUnreadable: sell.AcceptUnreadablePayments, acceptImages: sell.AcceptPaymentImages,
-		upi: sell.UPI,
+		diagnostics: *diagnostics, assumeUnreadable: sell.AcceptUnreadablePayments, assumeTruncated: sell.AcceptUnreadablePayments, acceptImages: sell.AcceptPaymentImages,
+		upi: sell.UPI, reader: screenshotReader(), payeeName: sell.PayeeName,
 	}
-	if s.acceptImages {
-		fmt.Fprintln(os.Stderr, "accept_payment_images is on: an image the buyer sends after the payment prompt counts as payment. Nothing verifies it; check your UPI app before trusting the sale.")
+	switch {
+	case s.acceptImages && s.reader != nil:
+		fmt.Fprintln(os.Stderr, "accept_payment_images is on with GEMINI_API_KEY: the bot reads each payment screenshot and sends the meal QR once they add up to the price. A screenshot can be faked; check your UPI app.")
+	case s.acceptImages:
+		fmt.Fprintln(os.Stderr, "accept_payment_images is on: an image the buyer sends after the payment prompt counts as payment. Nothing verifies it; check your UPI app before trusting the sale. Set GEMINI_API_KEY to have the bot read the amount.")
 	}
 	if s.assumeUnreadable {
 		fmt.Fprintln(os.Stderr, "accept_unreadable_payments is on: a WhatsApp Pay message with no readable amount counts as payment of the agreed price. Check your UPI app before trusting the sale.")
@@ -407,7 +410,16 @@ func buyerPassed(message *waE2E.Message) bool {
 }
 
 func portalMealLabel(mess, diet, meal string) string {
+	return portalItemLabel(mess, diet, meal, "")
+}
+
+// portalItemLabel formats a meal ("kadamba non-veg dinner") or a separately
+// sold extra ("kadamba dinner egg").
+func portalItemLabel(mess, diet, meal, extra string) string {
 	meal = baseMeal(meal)
+	if extra = strings.ToLower(strings.Join(strings.Fields(extra), " ")); extra != "" {
+		return strings.Join(strings.Fields(mess+" "+meal+" "+extra), " ")
+	}
 	if diet == "nonveg" {
 		diet = "non-veg"
 	}
@@ -427,7 +439,32 @@ func waitForPaymentRecovery(ctx context.Context, request func(context.Context, i
 }
 
 func deliverOnce(ctx context.Context, st *store.Store, d store.Delivery, paid store.Payment, messageID string, send func() error) error {
-	claimed, err := st.ClaimDelivery(ctx, d, paid, messageID)
+	return deliverOnceGuarded(ctx, st, d, paid, messageID, nil, send)
+}
+
+// refusedPaymentError means a claim guard turned down a payment the buyer
+// already made, before anything was claimed or sent: the buyer is owed a
+// refund.
+type refusedPaymentError struct{ err error }
+
+func (e *refusedPaymentError) Error() string {
+	return "payment received but not honoured: " + e.err.Error()
+}
+func (e *refusedPaymentError) Unwrap() error { return e.err }
+
+func deliverOnceGuarded(ctx context.Context, st *store.Store, d store.Delivery, paid store.Payment, messageID string, guard func(context.Context, func() (bool, error)) (bool, error), send func() error) error {
+	claim := func() (bool, error) {
+		return st.ClaimDelivery(ctx, d, paid, messageID)
+	}
+	var claimed bool
+	var err error
+	if guard != nil {
+		if claimed, err = guard(ctx, claim); err != nil {
+			return &refusedPaymentError{err: err}
+		}
+	} else {
+		claimed, err = claim()
+	}
 	if err != nil {
 		return err
 	}

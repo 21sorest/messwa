@@ -1,41 +1,25 @@
 'use strict';
 
-// The "my sale" cards: your running sell tasks, one small card each, in a
-// grid. A card reads top to bottom:
-//
-//   header     meal, a tag saying why it glows (needs you, paying, failed
-//              posts) and the minutes left.
-//   price      what the bot takes now, the ✎ range button that opens the
-//              range editor in place, and a bar: green is what the bot
-//              takes, the gold tick its target, dots buyers' offers.
-//   buyers     one row each with their state, timer and price. Finished
-//              buyers fold into a "+N finished" line.
-//   posted     ✓ / ✗ / … per group; red with ↓N once buried.
-//   market     the other listings for the meal, yours in gold.
-//
-// The home page's Today widget shows a card per meal today (renderToday),
-// and its Scheduled widget the sales waiting for their meal, as dashed
-// cards (scheduledCard). Finished sales fold to one line under ENDED.
+// Your running sales: the buyer sheet (who is haggling, paying or needs
+// you, with the chat), the sale's action forms, and the hooks the sell
+// sheet and attention cards use to open them (openSaleBuyer, openTaskMenu,
+// ledgerCell).
 //
 // Uses app.js's globals (D, now, hm, dur, sheet, modal, closeModal,
 // messagingApp, digits, toast, openListing). Buyer names are untrusted and
 // only ever reach the page through textContent.
 
-const SVGNS = 'http://www.w3.org/2000/svg';
-function sv(tag, attrs, text) {
-  const e = document.createElementNS(SVGNS, tag);
-  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
-  if (text != null) e.textContent = text;
-  return e;
-}
 const C = { red: '#ff6b5b', egg: '#f2b51b', veg: '#34c463', gold: '#ffc53d', blue: '#5aa9ff', dim: '#586076', mut: '#8b94a7', line: '#262d3b' };
-const LIVE_PAY = ['armed', 'sending'];
-const won = (v) => v.state === 'sold' || (v.pay && v.pay.state === 'sent');
 const rup = (x) => '₹' + (Number.isInteger(x) ? x : x.toFixed(2));
 // A friend's meal is stored under a slot like "dinner#f1"; show "dinner"
 // and whose it is.
+// An extra sold apart from its meal (an egg with Kadamba's dinner) is
+// stored under a slot like "dinner#e1" and names itself in extra: show
+// "dinner · Egg".
 const mealOf = (v) => v.base_meal || v.meal.split('#')[0];
-const mealLabel = (v) => (v.for_friend ? `${mealOf(v)} · for ${v.friend || 'a friend'}` : mealOf(v));
+const mealLabel = (v) => (v.for_friend ? `${mealOf(v)} · for ${v.friend || 'a friend'}` : v.extra ? `${mealOf(v)} · ${v.extra}` : mealOf(v));
+// saleWord names a sale in a sentence: "dinner", "dinner egg".
+const saleWord = (v) => (v.extra ? `${mealOf(v)} ${v.extra.toLowerCase()}` : mealOf(v));
 
 // ---------- reading a buyer ----------
 
@@ -50,6 +34,7 @@ const sentPicture = (b) => has(b, 'image') && !has(b, 'qr_sent') && b.state !== 
 function reason(b) {
   const n = b.note || '';
   if (b.refund) return ['₹', `REFUND ${rup(b.refund)}`];
+  if (b.refund_unknown) return ['₹', 'REFUND, CHECK UPI'];
   if (/lowest/.test(n)) return ['↓', 'BELOW LOWEST'];
   if (/couldn't read|could not read/.test(n)) return ['?', 'UNREADABLE'];
   if (/other than WhatsApp Pay/.test(n)) return ['₹', 'OTHER PAYMENT'];
@@ -71,7 +56,7 @@ function look(b, v) {
   if (b.state === 'bought') return { cls: 'won', badge: '✓', chip: rup(b.asked || b.agreed || price), tone: C.veg };
   // Once the task is over a parked buyer no longer needs you, unless they
   // paid and are owed a refund.
-  if (b.refund || (b.state === 'parked' && v.state === 'active')) return { cls: 'need', badge: '!', chip: b.offer ? rup(b.offer) : reason(b)[0], tone: C.red };
+  if (b.refund || b.refund_unknown || (b.state === 'parked' && v.state === 'active')) return { cls: 'need', badge: '!', chip: b.offer ? rup(b.offer) : reason(b)[0], tone: C.red };
   if (b.state === 'offered') return { cls: 'pay', ring: true, chip: '', tone: C.veg };
   if (sentPicture(b)) return { cls: 'chk', badge: '?', chip: `🖼${b.agreed || b.asked ? rup(b.agreed || b.asked) : ''}`, tone: C.egg };
   if (b.state === 'agreed') return { cls: 'wait', chip: `⏳${rup(b.agreed)}`, tone: C.gold };
@@ -80,252 +65,21 @@ function look(b, v) {
   return { cls: 'gone', chip: '✕', tone: C.dim };
 }
 
-function buyerTip(b) {
-  const lines = [[{ t: b.name || b.phone || 'Buyer', c: 'nm' }, b.saved ? { t: ' ♥ saved', c: 'c8' } : null],
-    [{ t: cap(STATE_WORD[b.state] || b.state), c: 'c7' }]];
-  const nums = [];
-  if (b.ask) nums.push({ t: `bot ${rup(b.ask)}  `, c: 'ca' });
-  if (b.offer) nums.push({ t: `them ${rup(b.offer)}  `, c: 'cc' });
-  if (b.agreed) nums.push({ t: `agreed ${rup(b.agreed)}`, c: 'c6' });
-  if (nums.length) lines.push(nums);
-  if (b.note) lines.push(0, [{ t: b.note, c: 'c8' }]);
-  if (sentPicture(b)) lines.push(0, [{ t: 'Sent a picture, not a WhatsApp Pay payment. They may have paid another way.', c: 'c6' }]);
-  return lines;
-}
+// ---------- open sales ----------
 
-// ---------- chest ----------
+let saleSheet = null; // {id, key} while a buyer sheet is open, {id, editing: true} while a form is
 
-let saleSheet = null; // {id, key} or {id, meal: true} while a sale sheet is open
-// rangeEdit is the price range being edited on a card: {id, lo, hi}. While
-// it is open that card keeps its DOM across live updates, so a drag in
-// progress isn't cut off.
-let rangeEdit = null;
-const showGone = new Set(); // sale ids whose finished buyers are listed
-const ENDED_SHOWN = 3; // ended sales listed before the rest fold away
-let allEnded = false;
-
-const payingNow = (v) => (v.state === 'active' && v.buyers.some((b) => b.state === 'offered')) || (v.pay && LIVE_PAY.includes(v.pay.state) && v.pay.paid);
-const isOver = (v) => v.state !== 'active' && !payingNow(v);
-const rangeText = (lo, hi) => (lo === hi ? rup(lo) : `${rup(lo)}–${rup(hi)}`);
-
-// renderSales draws the home page's Today and Scheduled widgets, whichever
-// are on the page.
+// renderSales runs after each api/state: it moves the clocks and redraws an
+// open buyer sheet with the sale's latest state.
 function renderSales() {
   const list = (D && D.sales) || [];
-  const live = list.filter((v) => !isOver(v));
-  if (rangeEdit && !live.some((v) => v.id === rangeEdit.id && v.state === 'active')) rangeEdit = null;
-  const kept = rangeEdit && document.querySelector(`#todayBox .mysale[data-id="${rangeEdit.id}"] .ms-edit`)?.closest('.mysale');
-  if ($('todayBox')) renderToday($('todayBox'), kept);
-  if ($('schedBox')) renderScheduled($('schedBox'));
   tickSales();
   if (saleSheet && !saleSheet.editing && !modal.hidden) {
     const v = list.find((x) => x.id === saleSheet.id);
-    if (v) (saleSheet.meal ? openMealSheet : openBuyerSheet)(v, saleSheet.key, true);
+    if (v) openBuyerSheet(v, saleSheet.key, true);
   }
 }
 function saleClosed() { saleSheet = null; }
-
-// renderToday fills box with a card per meal on today's board: the sale
-// card while it sells or once it sold, the scheduled card while it waits,
-// and otherwise what the ledger says (eaten, wasted, not registered) with a
-// button to sell a meal still to come. Running sales for another day or a
-// friend follow, then sales that ended without selling.
-function renderToday(box, kept) {
-  const list = (D && D.sales) || [];
-  const waiting = (D && D.scheduled) || [];
-  const date = ymd(now());
-  const used = new Set();
-  const cards = boardMeals().map((meal) => {
-    const v = list.find((x) => !x.for_friend && x.date === date && mealOf(x) === meal);
-    if (v && (!isOver(v) || won(v))) {
-      used.add(v.id);
-      return kept && v.id === rangeEdit.id ? kept : chest(v);
-    }
-    const s = waiting.find((x) => !x.for_friend && x.date === date && x.meal === meal);
-    if (s) return scheduledCard(s);
-    if (v) used.add(v.id);
-    return mealTile(date, meal, v);
-  });
-  for (const v of list) {
-    if (used.has(v.id) || isOver(v)) continue;
-    used.add(v.id);
-    cards.push(kept && v.id === rangeEdit.id ? kept : chest(v));
-  }
-  const grid = el('div', 'ms-grid today-grid');
-  grid.append(...cards);
-  packToday(box, grid);
-  const parts = [grid];
-  const over = list.filter((v) => isOver(v) && !used.has(v.id));
-  if (over.length) {
-    const shown = allEnded ? over : over.slice(0, ENDED_SHOWN);
-    parts.push(el('div', 'ms-sec', 'ENDED'), ...shown.map(endedRow));
-    if (over.length > ENDED_SHOWN) {
-      const more = el('button', 'ms-more', allEnded ? 'Show fewer' : `+${over.length - ENDED_SHOWN} more ended`);
-      more.type = 'button';
-      more.addEventListener('click', () => { allEnded = !allEnded; renderSales(); });
-      parts.push(more);
-    }
-  }
-  box.replaceChildren(...parts);
-}
-
-// packToday lays the Today cards out masonry style. A plain grid row is as
-// tall as its tallest card, so a short finished meal next to a live sale
-// left a hole under it. The grid's rows are 1px tall and each card spans as
-// many as its height plus the gap, so a card sits right under the one above
-// it in its column. Cards grow and shrink as buyers come and go, so a
-// ResizeObserver keeps the spans current. Until the first measure the grid
-// has no .packed class and lays out as a normal grid. box keeps its
-// observer, so a redraw drops the old one without touching another box's.
-function packToday(box, grid) {
-  if (box._pack) box._pack.disconnect();
-  if (typeof ResizeObserver === 'undefined') return;
-  const fit = () => {
-    const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
-    for (const c of grid.children) c.style.gridRowEnd = `span ${Math.max(1, Math.ceil(c.getBoundingClientRect().height + gap))}`;
-    grid.classList.add('packed');
-  };
-  box._pack = new ResizeObserver(fit);
-  for (const c of grid.children) box._pack.observe(c);
-}
-
-// TILE is how a meal with no sale card reads: its tag and a line under it.
-const TILE = {
-  none: ['NOT REGISTERED', ''],
-  unknown: ['UNKNOWN', 'The mess portal didn\'t answer, so this meal\'s state is unknown.'],
-  ate: ['ATE IT', ''],
-  wasted: ['WASTED', ''],
-  sold: ['SOLD', ''], sending: ['PAID', 'Sending the QR.'], armed: ['ARMED', 'Waiting for the buyer to pay.'], handoff: ['HANDED OFF', 'You took the chat over.'],
-  open: ['REGISTERED', ''], selling: ['SELLING', ''], scheduled: ['SCHEDULED', ''],
-  loading: ['', 'Loading'],
-};
-
-// mealTile is one of today's meals with no sale card: c is its ledger
-// cell, and v an ended sale for it, if any.
-function mealTile(date, meal, v) {
-  const c = ledgerCell(date, meal) || { meal, state: 'loading' };
-  const w = window_(meal) || c;
-  const n = now();
-  const t = el('section', `mysale tile is-${c.state}`);
-  t.setAttribute('aria-label', `Your ${meal} today`);
-  const top = el('div', 'ms-top');
-  top.append(...mealHead({ meal, mess: c.mess, diet: c.diet, date }, 'ms-meal'));
-  const [word, line] = TILE[c.state] || [c.state.toUpperCase(), ''];
-  if (word) top.append(el('span', 'ms-tag tile-tag', word));
-  t.append(top);
-
-  const body = el('div', 'tile-body');
-  const when = w.start ? `${hm(w.start)}–${hm(w.end)}` : '';
-  const state = n >= w.end ? 'over' : n >= w.start ? `serving, ${dur(w.end - n)} left` : `starts in ${dur(w.start - n)}`;
-  body.append(el('span', 'tile-when', [when, w.start ? state : ''].filter(Boolean).join(' · ')));
-  const s = c.sale != null && N && N.sales ? N.sales[c.sale] : null;
-  if (s) body.append(el('span', 'tile-line', `${rup(s.amount)} from ${s.name || s.phone || 'a buyer'}`));
-  else if (c.state === 'wasted' && c.ask) body.append(el('span', 'tile-line', `Would have fetched about ${rup(Math.round(c.ask / 5) * 5)}`));
-  else if (v) body.append(el('span', 'tile-line', `Your offer ended unsold, ${v.state.replace('_', ' ')}.`));
-  else if (c.state === 'none') body.append(el('span', 'tile-line', 'Nothing to sell.'));
-  else if (line) body.append(el('span', 'tile-line', line));
-  t.append(body);
-
-  // A meal still to come can start selling. The sell sheet opens here when
-  // the ledger has the meal; otherwise the sales page plans it.
-  if (c.state === 'open' && c.end > n && N && N.owner && !N.sell_off) {
-    if (c.ask) body.append(el('span', 'tile-line', `Goes for about ${rup(Math.round(c.ask / 5) * 5)} today`));
-    const a = el('div', 'ms-acts');
-    const key = `${date}|${meal}`;
-    const go = el('a', 'ms-btn gold tile-go', c.sellable ? '▶ SELL IT' : '⏰ SCHEDULE IT');
-    go.href = `sales.html#sell=${encodeURIComponent(key)}`;
-    go.addEventListener('click', (e) => { if (c.sellable && openSellHere(date, meal)) e.preventDefault(); });
-    a.append(go);
-    t.append(a);
-    t.classList.add('can-sell');
-  }
-  if (v) {
-    tapCard(t, () => openMealSheet(v));
-  }
-  return t;
-}
-
-// renderScheduled fills box with the sales waiting for their meal, soonest
-// first. The rest are on the sales page.
-const SCHED_SHOWN = 6;
-function renderScheduled(box) {
-  const waiting = (D && D.scheduled) || [];
-  if (!waiting.length) {
-    const none = el('div', 'empty-note', 'Nothing scheduled. Pick meals in the sales ledger, or make a recurring rule, and they wait here until it\'s time to post.');
-    box.replaceChildren(none);
-    return;
-  }
-  const grid = el('div', 'ms-grid');
-  grid.append(...waiting.slice(0, SCHED_SHOWN).map(scheduledCard));
-  const parts = [grid];
-  if (waiting.length > SCHED_SHOWN) {
-    const more = el('a', 'ms-more', `+${waiting.length - SCHED_SHOWN} more scheduled in My sales`);
-    more.href = 'sales.html';
-    parts.push(more);
-  }
-  box.replaceChildren(...parts);
-}
-
-function mealHead(v, cls) {
-  const dot = el('span', 'ms-mess');
-  dot.style.setProperty('--m', messColor(v.mess));
-  const diet = el('span', 'ms-diet');
-  diet.append(svgEl(dietMark(v.diet)));
-  const name = el('span', cls, cap(mealOf(v)));
-  const sub = [v.for_friend ? `for ${v.friend || 'a friend'}` : '', v.date === ymd(now()) ? '' : dayWord(v.date)].filter(Boolean).join(' · ');
-  if (sub) name.append(el('small', '', ' · ' + sub));
-  return [dot, diet, name];
-}
-
-function chest(v) {
-  const looks = v.buyers.map((b) => look(b, v));
-  const needs = looks.filter((l) => l.cls === 'need' || l.cls === 'chk').length;
-  const paying = payingNow(v);
-  const failed = v.posts.filter((p) => p.state === 'failed').length;
-  const c = el('section', 'mysale' + (won(v) ? ' sold' : paying ? ' pay' : needs ? ' hot' : ''));
-  c.dataset.id = v.id;
-  c.setAttribute('aria-label', v.for_friend ? `Your sale of ${mealLabel(v)}` : `Your ${mealOf(v)} sale`);
-
-  const top = el('div', 'ms-top');
-  top.append(...mealHead(v, 'ms-meal'));
-  const tag = paying ? ['grn', 'PAYING'] : needs ? ['red', `${needs} NEEDS YOU`] : failed ? ['red', `${failed} ${failed === 1 ? 'POST' : 'POSTS'} FAILED`] : v.autopilot ? ['auto', '✈ AUTOPILOT'] : null;
-  if (tag) top.append(el('span', 'ms-tag ' + tag[0], tag[1]));
-  top.append(timeBadge(v));
-  c.append(top);
-
-  const price = el('div', 'ms-price');
-  const at = won(v) && v.pay ? v.pay.amount : v.lowest;
-  price.append(el('b', v.held ? 'held' : '', (v.held ? '🔒' : '') + rup(at)));
-  const words = el('span', 'what', won(v) ? 'sold for' : !v.negotiates ? 'fixed price' : v.held ? 'held at target' : 'lowest now');
-  if (v.negotiates && !won(v) && !v.held && v.target > v.lowest && v.target < v.max) words.append(' · aims for ', el('em', '', rup(v.target)));
-  price.append(words);
-  if (v.state === 'active') price.append(rangeButton(v));
-  tip(price, () => heroTip(v));
-  c.append(price);
-  c.append(rangeEdit && rangeEdit.id === v.id ? rangeEditor(v) : priceBar(v, looks));
-
-  const buyers = el('div', 'ms-buyers');
-  const open = showGone.has(v.id);
-  const gone = looks.filter((l) => l.cls === 'gone').length;
-  v.buyers.forEach((b, i) => { if (open || looks[i].cls !== 'gone') buyers.append(buyerRow(b, v, looks[i])); });
-  if (!v.buyers.length) buyers.append(el('div', 'ms-none', 'No buyers yet'));
-  if (gone) {
-    const more = el('button', 'ms-more', open ? 'Hide finished buyers' : `+${gone} finished (passed, timed out, muted)`);
-    more.type = 'button';
-    more.addEventListener('click', () => { if (open) showGone.delete(v.id); else showGone.add(v.id); renderSales(); });
-    buyers.append(more);
-  }
-  c.append(buyers);
-
-  // Once it sold, where the offer went no longer matters.
-  if (!won(v)) c.append(postsRow(v));
-  const mk = marketRow(v);
-  if (mk) c.append(mk);
-  const acts = cardActions(v);
-  if (acts) c.append(acts);
-  tapCard(c, () => openTaskMenu(v) || openMealSheet(v));
-  return c;
-}
 
 // openTaskMenu opens the sell menu for a running sale, yours or a friend's,
 // the same one the sales page shows. It returns false when the ledger the
@@ -333,267 +87,35 @@ function chest(v) {
 function openTaskMenu(v, view) {
   if (v.state !== 'active') return false;
   if (v.for_friend) return openFriendHere(v.id, 'task', view);
+  if (v.extra) return openExtraHere(v.date, v.meal, view);
   const cell = ledgerCell(v.date, v.meal);
   if (!cell || !cell.task || cell.task.id !== v.id) return false;
   return openSellHere(v.date, v.meal, view);
 }
 
-// scheduledCard is a sale waiting for its meal: nothing is posted yet. It
-// says when the offer goes up and at what price, and can start it now or
-// switch autopilot. Clicking the card opens the sales page's sheet to
-// change the price or unschedule. The mess and diet come from the ledger the nudge reads
-// (N in app.js), when it has loaded.
-function scheduledCard(s) {
-  const cell = ledgerCell(s.date, s.meal);
-  const v = { ...s, mess: s.mess || (cell && cell.mess), diet: cell && cell.diet };
-  const c = el('section', 'mysale sched');
-  c.dataset.schedule = s.id;
-  c.setAttribute('aria-label', `Your ${mealLabel(v)} sale, scheduled for ${hm(s.at)}`);
-
-  const top = el('div', 'ms-top');
-  top.append(...mealHead(v, 'ms-meal'));
-  top.append(el('span', 'ms-tag ' + (s.autopilot ? 'auto' : 'sch'), s.autopilot ? '✈ AUTOPILOT' : 'SCHEDULED'));
-  const t = el('span', 'ms-time');
-  const b = el('b', 'dim');
-  b.dataset.until = s.at;
-  b.dataset.fmt = 'mins';
-  t.append(el('small', '', 'IN'), b);
-  tip(t, () => [[{ t: `Goes up at ${hm(s.at)}, in ${dur(s.at - now())}`, c: 'c7' }]]);
-  top.append(t);
-  c.append(top);
-
-  const price = el('div', 'ms-price');
-  price.append(el('b', 'sch', rangeText(s.min, s.max)));
-  price.append(el('span', 'what', `goes up ${hm(s.at)} · sells till ${hm(s.ends)}`));
-  tip(price, () => [
-    [{ t: `${v.mess ? cap(v.mess) + ' ' : ''}${mealLabel(v)}`, c: 'nm', color: messColor(v.mess) }, { t: ` ${dayWord(s.date)}`, c: 'c8' }],
-    [{ t: `Nothing is posted until ${hm(s.at)}, in ${dur(s.at - now())}.`, c: 'c7' }],
-    [{ t: `Then it sells till ${hm(s.ends)}, opening at ${rup(s.max)} with a floor of ${rup(s.min)}.`, c: 'c7' }],
-    s.autopilot ? [{ t: 'On autopilot: it skips any buyer who would need you.', c: 'cc' }] : null,
-  ].filter(Boolean));
-  c.append(price);
-
-  const err = el('p', 'ms-err');
-  err.setAttribute('role', 'alert');
-  const a = el('div', 'ms-acts');
-  const act = async (x, body, done) => {
-    for (const k of a.querySelectorAll('button')) k.disabled = true;
-    err.textContent = '';
-    try {
-      await send('POST', 'api/sell-action', body);
-      if (done) toast(done);
-      load();
-    } catch (e) {
-      err.textContent = e.message;
-      for (const k of a.querySelectorAll('button')) k.disabled = false;
-    }
-  };
-  const btn = (cls, text, fn) => {
-    const x = el('button', 'ms-btn ' + cls, text);
-    x.type = 'button';
-    x.addEventListener('click', () => fn(x));
-    a.append(x);
-    return x;
-  };
-  // An offer posted while the meal before is still served reads as one for
-  // that meal, so till it ends Start now says it will wait, and the server
-  // schedules the offer for then.
-  const early = s.opens && now() < s.opens;
-  const go = btn(early ? 'grn after' : 'grn', early ? `⏰ Send after ${s.opens_after || 'meal'} ends` : '▶ Start now', (x) => act(x, { action: 'start', date: s.date, meal: s.meal, min: s.min, max: s.max, now: true, autopilot: !!s.autopilot },
-    early ? `Scheduled. Your ${mealOf(v)} goes up at ${hm(s.opens)}` : `Selling your ${mealOf(v)}${s.autopilot ? ' on autopilot' : ''}`));
-  if (early) {
-    const prev = s.opens_after;
-    go.title = `Posts at ${hm(s.opens)}, once ${prev || 'the meal before'} ends. An offer sent during ${prev || 'another meal'} gets read as one for ${prev || 'that meal'}.`;
-    setTimeout(() => { if (go.isConnected) { go.textContent = '▶ Start now'; go.title = ''; go.classList.remove('after'); } }, (s.opens - now()) * 1000 + 500);
-  }
-  const auto = btn('auto' + (s.autopilot ? ' on' : ''), s.autopilot ? '✈ Autopilot on' : '✈ Autopilot off', (x) =>
-    act(x, { action: 'autopilot', id: s.id, autopilot: !s.autopilot }));
-  auto.setAttribute('role', 'switch');
-  auto.setAttribute('aria-checked', String(!!s.autopilot));
-  auto.title = 'Autopilot sells without waiting on you: it skips any buyer who would need you, even one offering more.';
-  // Without the ledger loaded it goes to the sales page instead.
-  tapCard(c, () => {
-    if (s.for_friend ? openFriendHere(s.id, 'schedule') : openSellHere(s.date, s.meal)) return;
-    location.href = s.for_friend ? 'sales.html' : `sales.html#sell=${encodeURIComponent(`${s.date}|${s.meal}`)}`;
-  });
-  c.append(a, err);
-  return c;
-}
-
-// tapCard makes a whole sale card open its sheet. Clicks on the card's own
-// controls (buttons, links, the range editor) and text selections don't.
-function tapCard(c, open) {
-  c.classList.add('tap');
-  c.tabIndex = 0;
-  c.addEventListener('click', (e) => {
-    if (e.target.closest('button, a, input, label, .ms-edit') || String(getSelection())) return;
-    open();
-  });
-  c.addEventListener('keydown', (e) => {
-    if (e.target === c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); }
-  });
+// openExtraHere opens the sell sheet for an extra sold apart from its meal,
+// by its slot ("dinner#e1"), from the ledger the nudge loaded. It returns
+// false when that ledger doesn't have the slot yet.
+function openExtraHere(date, slot, view) {
+  if (typeof SELL === 'undefined' || typeof N === 'undefined' || !N || !N.owner) return false;
+  const c = ledgerCell(date, slot.split('#')[0]);
+  const hit = c && SELL.findExtra(c, slot);
+  if (!hit) return false;
+  sheet.className = 'sheet sell-sheet';
+  SELL.open(date, SELL.extraCell(date, c, ...hit), view);
+  return true;
 }
 
 // ledgerCell finds a meal in the sales ledger app.js loaded for the nudge.
 function ledgerCell(date, meal) {
   if (typeof N === 'undefined' || !N) return null;
-  const days = N.ahead ? [...N.days, { date: N.ahead.date, cells: [N.ahead.cell] }] : N.days;
+  const days = [...(N.days || []), ...(N.upcoming || [])];
+  if (N.ahead) days.push({ date: N.ahead.date, cells: [N.ahead.cell] });
   const d = days.find((x) => x.date === date);
   return (d && d.cells.find((x) => x.meal === meal)) || null;
 }
 
-// timeBadge is the minutes left in the meal, with a ring that empties.
-function timeBadge(v) {
-  const t = el('span', 'ms-time');
-  if (v.state !== 'active') {
-    t.append(el('b', won(v) ? 'grn' : 'dim', won(v) ? '✓' : '✕'));
-    return t;
-  }
-  const R = 7, L = 2 * Math.PI * R;
-  const s = sv('svg', { viewBox: '0 0 18 18' });
-  s.append(sv('circle', { cx: 9, cy: 9, r: R, fill: 'none', stroke: C.line, 'stroke-width': 3 }));
-  const arc = sv('circle', { cx: 9, cy: 9, r: R, fill: 'none', stroke: C.gold, 'stroke-width': 3, 'stroke-dasharray': L.toFixed(1), transform: 'rotate(-90 9 9)' });
-  arc.dataset.from = v.started;
-  arc.dataset.until = v.ends;
-  arc.dataset.len = L;
-  s.append(arc);
-  const b = el('b');
-  b.dataset.until = v.ends;
-  b.dataset.fmt = 'mins';
-  t.append(s, b);
-  tip(t, () => [[{ t: `Ends ${hm(v.ends)}, in ${dur(v.ends - now())}`, c: 'c7' }]]);
-  return t;
-}
-
-// priceBar runs from the lowest offer or floor to the opening price. Green
-// is what the bot takes now, the gold tick its target, dots buyers' offers.
-function priceBar(v, looks) {
-  const lo = Math.min(v.min, ...v.buyers.filter((b) => b.offer).map((b) => b.offer)), hi = v.max;
-  const pct = (p) => (hi === lo ? 0 : ((Math.min(Math.max(p, lo), hi) - lo) / (hi - lo)) * 100);
-  const bar = el('div', 'ms-bar');
-  if (v.state === 'active' || won(v)) {
-    const on = el('i', 'on');
-    on.style.setProperty('left', `${pct(won(v) && v.pay ? v.pay.amount : v.lowest)}%`);
-    bar.append(on);
-  }
-  if (v.negotiates && v.target > v.min && v.target < v.max) {
-    const t = el('i', 'tg');
-    t.style.setProperty('left', `${pct(v.target)}%`);
-    bar.append(t);
-  }
-  v.buyers.forEach((b, i) => {
-    const p = b.agreed || b.offer;
-    if (!p || looks[i].cls === 'gone') return;
-    const d = el('i', 'of' + (looks[i].cls === 'need' ? ' hollow' : ''));
-    d.style.setProperty('left', `${pct(p)}%`);
-    d.style.setProperty('--c', looks[i].tone);
-    bar.append(d);
-  });
-  return bar;
-}
-
-function heroTip(v) {
-  const lines = [[{ t: `${cap(v.mess)} ${mealLabel(v)}`, c: 'nm', color: messColor(v.mess) }, { t: `  #${v.id}`, c: 'c8' }]];
-  if (v.state === 'active') lines.push([{ t: `Ends ${hm(v.ends)}, in ${dur(v.ends - now())}`, c: 'c7' }]);
-  else lines.push([{ t: `${cap(v.state.replace('_', ' '))}${v.detail ? ': ' + v.detail : ''}`, c: won(v) ? 'ca' : 'c8' }]);
-  lines.push(0, [{ t: `Opens ${rup(v.max)}, floor ${rup(v.min)}`, c: 'c7' }]);
-  if (v.negotiates) {
-    if (!v.smart) lines.push([{ t: `Takes anything from ${rup(v.min)} up`, c: 'ca' }]);
-    else lines.push([{ t: `Aims for ${rup(v.target)}, takes ${rup(v.lowest)} now`, c: 'ca' }]);
-    if (v.held) lines.push([{ t: 'Held at the target: three buyers are active.', c: 'c6' }]);
-  }
-  return lines;
-}
-
-// ---------- price range ----------
-
-function rangeButton(v) {
-  const b = el('button', 'ms-range', `✎ ${rangeText(v.min, v.max)}`);
-  b.type = 'button';
-  b.setAttribute('aria-label', `Change the price range, now ${rangeText(v.min, v.max)}`);
-  b.addEventListener('click', (e) => {
-    e.stopPropagation();
-    hideTip();
-    rangeEdit = rangeEdit && rangeEdit.id === v.id ? null : { id: v.id, lo: v.min, hi: v.max };
-    renderSales();
-  });
-  return b;
-}
-
-const nameList = (bs) => {
-  const ns = bs.map((b) => b.name || b.phone || 'a buyer');
-  return ns.length <= 2 ? ns.join(' and ') : `${ns.slice(0, 2).join(', ')} and ${ns.length - 2} more`;
-};
-
-// rangeHint says what saving lo-hi does to the buyers already here.
-function rangeHint(v, lo, hi) {
-  const out = [lo === hi ? `Sells at ${rup(lo)} to the first buyer who pays it.` : `Opens at ${rup(hi)} and never goes under ${rup(lo)}.`];
-  const talking = v.buyers.filter((b) => b.state === 'negotiating');
-  if (talking.length) out.push(`The bot uses the new range in its next reply to ${nameList(talking)}.`);
-  if (lo < v.min) {
-    const back = v.buyers.filter((b) => ['timed_out', 'passed', 'parked'].includes(b.state) && b.offer >= lo && !b.refund);
-    if (back.length) out.push(`${nameList(back)} offered enough for the new floor and will show as needing you.`);
-  }
-  out.push('Prices already quoted or agreed stand.');
-  return out.join(' ');
-}
-
-// rangeEditor edits a running sale's floor and opening price in place. A
-// sale can't switch between haggling and a fixed price, so a fixed one
-// shows one price and a haggling one keeps its ends a rupee apart.
-function rangeEditor(v) {
-  const e = rangeEdit;
-  const fixed = v.min === v.max;
-  // The scale hugs the current range, so a ₹5 step still moves a thumb a
-  // useful distance. Typing goes past it.
-  const B = { lo: Math.max(5, Math.floor((v.min * 0.6) / 5) * 5), hi: Math.max(20, Math.ceil((v.max * 1.5) / 5) * 5) };
-
-  const box = el('div', 'ms-edit');
-  const head = el('div', 'eh');
-  head.append(el('b', '', fixed ? 'PRICE' : 'PRICE RANGE'), el('span', '', `was ${rangeText(v.min, v.max)}`));
-
-  const hint = el('p', 'hint');
-  hint.setAttribute('aria-live', 'polite');
-  const error = el('p', 'err');
-  error.setAttribute('role', 'alert');
-  const acts = el('div', 'eacts');
-  const cancel = el('button', 'ms-btn ghost', 'Cancel'), save = el('button', 'ms-btn gold', 'Save range');
-  cancel.type = save.type = 'button';
-
-  const pr = priceRange({
-    lo: e.lo, hi: e.hi, bounds: B, fixed, gap: 1,
-    marks: (fixed ? [v.min] : [v.min, v.max]).map((at) => ({ at, cls: 'was' })),
-    axis: [rup(B.lo), '', rup(B.hi)],
-    onChange: (lo, hi) => {
-      e.lo = lo;
-      e.hi = hi;
-      hint.textContent = rangeHint(v, lo, hi);
-      save.disabled = lo === v.min && hi === v.max;
-    },
-  });
-
-  cancel.addEventListener('click', () => { rangeEdit = null; renderSales(); });
-  save.addEventListener('click', async () => {
-    save.disabled = true;
-    error.textContent = '';
-    try {
-      await send('POST', 'api/sell-action', { action: 'prices', id: v.id, min: e.lo, max: e.hi });
-      rangeEdit = null;
-      toast('Prices updated');
-      await load();
-    } catch (err) {
-      error.textContent = err.message;
-      save.disabled = false;
-    }
-  });
-  acts.append(cancel, save);
-
-  box.append(head, ...pr.nodes, hint, error, acts);
-  box.addEventListener('keydown', (k) => { if (k.key === 'Escape') cancel.click(); });
-  return box;
-}
-
-// ---------- buyers, posts, market ----------
+// ---------- buyers ----------
 
 function stateWord(b, l) {
   if (b.muted) return 'muted';
@@ -603,194 +125,14 @@ function stateWord(b, l) {
 }
 const buyerPrice = (b, l) => (l.cls === 'won' ? b.asked || b.agreed : b.refund || b.agreed || b.offer || b.asked);
 
-// buyerTimer counts down a buyer's pay window, or how long the bot waits
-// for a haggling buyer to answer.
-function buyerTimer(b, cls) {
-  const until = b.state === 'offered' ? b.pay_until : b.state === 'negotiating' ? b.quiet_until : 0;
-  if (!until) return null;
-  const t = el('span', cls + (b.state === 'offered' ? ' pay' : ' quiet'));
-  t.dataset.until = until;
-  t.dataset.fmt = 'mmss';
-  return t;
-}
-
-function buyerRow(b, v, l) {
-  const r = el('button', 'ms-b ' + l.cls);
-  r.type = 'button';
-  const f = el('span', 'face');
-  f.append(svgEl(face(b.key)));
-  const nm = el('span', 'nm', b.name || b.phone || 'Buyer');
-  if (b.saved) nm.append(el('span', 'hrt', ' ♥'));
-  const st = el('span', 'st', stateWord(b, l));
-  r.append(f, nm, st);
-  const tm = buyerTimer(b, 'tmr');
-  if (tm) r.append(tm);
-  const p = buyerPrice(b, l);
-  if (p && b.state !== 'offered') {
-    const a = el('span', 'amt', rup(p));
-    a.style.setProperty('color', l.tone);
-    r.append(a);
-  }
-  r.setAttribute('aria-label', `${b.name || 'Buyer'}: ${stateWord(b, l)}`);
-  tip(r, () => buyerTip(b));
-  r.addEventListener('click', () => openBuyerSheet(v, b.key));
-  return r;
-}
-
-// A group's name without the words most groups share: "IIIT Mess Buy
-// Sell" -> "Buy Sell".
-const FILLER = new Set(['mess', 'iiit', 'iiith', 'the', 'group', 'and', 'of']);
-function groupShort(g) {
-  const w = g.split(/\s+/).filter((x) => x && !FILLER.has(x.toLowerCase().replace(/[^a-z0-9]/g, '')));
-  return w.length ? w.join(' ') : g;
-}
-const errCode = (e) => ((e || '').match(/\b(\d{3})\b/) || [, 'ERR'])[1];
-const BURIED = 15;
-const postMark = (p) => (p.state === 'failed' ? '✗' : p.state === 'posted' ? '✓' : '…');
-
-// postGroups gathers the offer's copies by group, oldest copy first, in the
-// order the groups first got one. cur is the copy that counts now.
-function postGroups(v) {
-  const by = new Map();
-  for (const p of v.posts) {
-    const k = p.jid || p.group;
-    if (!by.has(k)) by.set(k, []);
-    by.get(k).push(p);
-  }
-  return [...by.values()].map((copies) => {
-    copies.sort((a, b) => a.seq - b.seq || a.at - b.at);
-    return { name: copies[0].group, copies, cur: copies[copies.length - 1] };
-  });
-}
-
-function copyLine(p, i) {
-  const what = i === 0 ? 'Posted' : 'Reposted';
-  if (p.state === 'failed') return [{ t: `${what} ${hm(p.at)}: failed, ${p.error || 'unknown error'}`, c: 'cc' }];
-  if (p.state === 'posting') return [{ t: `${what} ${hm(p.at)}: sending…`, c: 'c6' }];
-  return [{ t: `${what} ${hm(p.at)}: ${p.after} ${p.after === 1 ? 'listing' : 'listings'} since`, c: p.after > BURIED ? 'cc' : 'c8' }];
-}
-
-// groupPill is one group in the box: how its newest copy is doing, and
-// how many copies it got.
-function groupPill(g, v) {
-  const p = g.cur;
-  const n = el('span', 'ms-post ' + p.state + (p.state === 'posted' && p.after > BURIED ? ' buried' : ''));
-  n.append(el('b', '', postMark(p)), el('span', 'name', groupShort(g.name)));
-  if (g.copies.length > 1) n.append(el('span', 'times', `×${g.copies.length}`));
-  if (p.state === 'failed') {
-    n.append(el('span', 'err', errCode(p.error)));
-    if (p.resend) n.append(resendButton(v, p));
-  } else if (p.state === 'posted') {
-    const bar = el('span', 'depth');
-    const after = el('i', 'after');
-    after.style.setProperty('width', `${Math.min(1, p.after / 25) * 100}%`);
-    bar.append(el('i', 'me'), after);
-    n.append(bar);
-  }
-  tip(n, () => [[{ t: g.name, c: 'nm' }], ...g.copies.map(copyLine),
-    p.resend ? [{ t: '↻ posts it again', c: 'c8' }] : null].filter(Boolean));
-  return n;
-}
-
-// resendButton posts the offer again in a group whose last copy failed.
-// The bot never retries such a group by itself.
-function resendButton(v, p) {
-  const b = el('button', 'resend', '↻');
-  b.type = 'button';
-  b.setAttribute('aria-label', `Post again in ${p.group}`);
-  b.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    b.disabled = true;
-    b.classList.add('busy');
-    try {
-      await send('POST', 'api/sell-action', { action: 'resend', id: v.id, group: p.jid });
-      toast(`Posted again in ${p.group}`);
-    } catch (err) {
-      toast(err.message);
-    }
-    await load();
-  });
-  return b;
-}
-
-function postsRow(v) {
-  const r = el('div', 'ms-row');
-  r.append(el('span', 'lbl', 'Posted'));
-  for (const g of postGroups(v)) r.append(groupPill(g, v));
-  if (!v.posts.length) r.append(el('span', 'ms-none', 'not yet'));
-  return r;
-}
-
-// The other open listings for the same meal, cheapest first, yours in gold.
-function marketRow(v) {
-  if (!D || v.state !== 'active') return null;
-  const mine = new Set(v.listings);
-  const ls = D.listings.filter((l) => l.kind !== 'buy' && l.mess === v.mess && l.meal === mealOf(v) && l.meal_date === v.date
-    && l.status === 'available' && (!v.diet || !l.diet || l.diet === v.diet) && (l.price != null || mine.has(l.id)));
-  if (ls.length < 2) return null;
-  ls.sort((a, b) => (a.price ?? 1e9) - (b.price ?? 1e9));
-  const row = el('div', 'ms-row');
-  row.append(el('span', 'lbl', 'Market'));
-  const SHOW = 7;
-  for (const l of ls.slice(0, SHOW)) {
-    const m = el('button', 'ms-l' + (mine.has(l.id) ? ' me' : ''), l.price != null ? String(l.price) : '?');
-    m.type = 'button';
-    tip(m, () => itemTip(l));
-    m.addEventListener('click', () => openListing(l));
-    row.append(m);
-  }
-  if (ls.length > SHOW) row.append(el('span', 'ms-none', `+${ls.length - SHOW}`));
-  return row;
-}
-
-function cardActions(v) {
-  const a = el('div', 'ms-acts');
-  const btn = (cls, text, fn, label) => {
-    const b = el('button', 'ms-btn ' + cls, text);
-    b.type = 'button';
-    if (label) b.setAttribute('aria-label', label);
-    b.addEventListener('click', fn);
-    a.append(b);
-  };
-  if (v.state === 'active') {
-    btn('grn', '✓ Sold + QR', () => openTaskMenu(v, 'sold') || saleActionForm(v, 'sold'), 'Mark sold and send the buyer the QR');
-    btn('', '+ Add buyer', () => saleActionForm(v, 'add'));
-    btn('red', '✕ Stop', () => saleActionForm(v, 'stop'), 'Stop selling and delete the offer posts');
-  }
-  return a.children.length ? a : null;
-}
-
-// endedRow is a finished sale, folded to one line. It opens the meal sheet.
-function endedRow(v) {
-  const r = el('button', 'ms-done' + (won(v) ? ' won' : ''));
-  r.type = 'button';
-  r.append(...mealHead(v, 'nm'));
-  const bought = v.buyers.find((b) => b.state === 'bought');
-  const amount = v.pay ? v.pay.amount : bought && (bought.asked || bought.agreed);
-  r.append(el('span', 'st', won(v) ? `✓ SOLD${amount ? ' ' + rup(amount) : ''}` : `✕ ${v.state.replace('_', ' ').toUpperCase()}`));
-  const n = v.buyers.length;
-  r.append(el('span', 'sub', `${hm(v.started)}–${hm(v.ended || v.ends)} · ${n} ${n === 1 ? 'buyer' : 'buyers'}`));
-  tip(r, () => heroTip(v));
-  r.addEventListener('click', () => openMealSheet(v));
-  return r;
-}
-
-// tickSales moves the clocks, pay rings, countdowns and bars between fetches.
+// tickSales moves the buyer sheet's countdown and bar between fetches.
 function tickSales() {
   const n = now();
   const frac = (e) => Math.min(1, Math.max(0, (+e.dataset.until - n) / Math.max(1, +e.dataset.until - +e.dataset.from)));
-  for (const a of document.querySelectorAll('.sales-box circle[data-until], .sheet circle[data-until]')) {
-    a.setAttribute('stroke-dashoffset', (+a.dataset.len * (1 - frac(a))).toFixed(1));
-  }
   for (const b of document.querySelectorAll('.sheet [data-bar]')) b.style.setProperty('width', `${frac(b) * 100}%`);
-  for (const t of document.querySelectorAll('.sales-box [data-fmt], .sheet [data-fmt]')) {
+  for (const t of document.querySelectorAll('.sheet [data-fmt]')) {
     const left = Math.max(0, +t.dataset.until - n);
-    if (t.dataset.fmt === 'mmss') {
-      t.textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`;
-    } else {
-      const m = Math.ceil(left / 60);
-      t.replaceChildren(m >= 100 ? String(Math.round(m / 60)) : String(m), el('small', '', m >= 100 ? 'H' : 'M'));
-    }
+    t.textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`;
   }
 }
 setInterval(() => { if (document.visibilityState === 'visible') tickSales(); }, 1000);
@@ -800,10 +142,19 @@ setInterval(() => { if (document.visibilityState === 'visible') tickSales(); }, 
 function sheetFor(v, keep, tone) {
   hideTip();
   const scroll = keep ? sheet.scrollTop : 0;
+  // Folds inside a closed fold stay shut, so a hidden conversation isn't refetched.
+  const opened = keep ? [...sheet.querySelectorAll('details[open][data-fold]')].filter((d) => !d.parentElement.closest('details:not([open])')).map((d) => d.dataset.fold) : [];
   sheet.replaceChildren();
   sheet.className = 'sheet sale-sheet' + (tone ? ' tone-' + tone : '');
   modal.hidden = false;
-  return () => { sheet.scrollTop = scroll; };
+  return () => {
+    for (const d of sheet.querySelectorAll('details[data-fold]')) {
+      if (!opened.includes(d.dataset.fold)) continue;
+      d.open = true;
+      d.fill?.(); // draw a loaded conversation now, before the scroll is restored
+    }
+    sheet.scrollTop = scroll;
+  };
 }
 
 function chatLink(b) {
@@ -819,6 +170,35 @@ const closeButton = () => {
   x.addEventListener('click', closeModal);
   return x;
 };
+
+// mainBuyer is the buyer a tap on a whole sale opens: one who needs you,
+// then the one paying or who bought, then whoever did something last.
+// A refund due or a payment picture needs you even from a muted or paying
+// buyer; anything else stops needing you once the sale is over. Null while
+// nobody has answered.
+function mainBuyer(v) {
+  const rank = (b) => {
+    const c = look(b, v).cls;
+    if (b.refund || b.refund_unknown || sentPicture(b) || c === 'need' || (c === 'chk' && v.state === 'active')) return 0;
+    return c === 'pay' || c === 'won' || (v.pay && v.pay.buyer === b.key) ? 1 : 2;
+  };
+  const lastAt = (b) => Math.max(b.joined || 0, ...b.events.map((e) => e.at || 0));
+  let best = null;
+  for (const b of v.buyers) {
+    if (!best || rank(b) < rank(best) || (rank(b) === rank(best) && lastAt(b) > lastAt(best))) best = b;
+  }
+  return best;
+}
+
+// openSaleBuyer opens the sheet of the buyer with key, or else mainBuyer's.
+// It returns false when the sale has no buyers, so callers can fall back to
+// something else.
+function openSaleBuyer(v, key) {
+  const b = v.buyers.find((x) => x.key === key) || mainBuyer(v);
+  if (!b) return false;
+  openBuyerSheet(v, b.key);
+  return true;
+}
 
 function openBuyerSheet(v, key, keep) {
   const b = v.buyers.find((x) => x.key === key);
@@ -836,9 +216,11 @@ function openBuyerSheet(v, key, keep) {
   who.append(nm);
   if (b.phone) {
     const ph = el('div', 'sb-phone');
-    const copy = el('button', 'sb-copy', 'copy');
+    const copy = el('button', 'sb-copy');
     copy.type = 'button';
+    copy.title = 'Copy number';
     copy.setAttribute('aria-label', 'Copy number');
+    copy.append(svgEl(icon('copy')));
     copy.addEventListener('click', () => navigator.clipboard?.writeText(b.phone).then(() => toast('Number copied'), () => toast(b.phone)));
     ph.append(el('span', '', b.phone), copy);
     who.append(ph);
@@ -853,6 +235,7 @@ function openBuyerSheet(v, key, keep) {
   }
   const rounds = haggleRounds(b, v);
   if (rounds) sheet.append(el('div', 'sec', 'HAGGLE'), rounds);
+  sheet.append(saleInformation(v), conversationFold(v, b, 'CONVERSATION'));
 
   const acts = el('div', 'sb-acts');
   const link = chatLink(b);
@@ -874,6 +257,9 @@ function openBuyerSheet(v, key, keep) {
   restore();
 }
 
+// PAY_TURN is a buyer's payment turn in seconds, payTurn in buyer_text.go.
+const PAY_TURN = 300;
+
 // buyerStatus says in words where the buyer stands, with the amount or a
 // countdown beside it and, for a timer, a bar that drains.
 function buyerStatus(b, v, l) {
@@ -887,7 +273,7 @@ function buyerStatus(b, v, l) {
   } else if (b.state === 'offered') {
     [tone, title] = ['grn', `ASKED TO PAY ${rup(b.asked || b.agreed)}`];
     body = 'Waiting for their WhatsApp Pay payment. The QR goes out once it is read.';
-    if (b.pay_until) [from, until] = [b.pay_until - 120, b.pay_until];
+    if (b.pay_until) [from, until] = [b.pay_until - PAY_TURN, b.pay_until];
   } else if (b.state === 'negotiating' && b.quiet_until) {
     [tone, title] = ['blue', 'HAGGLING · TIMES OUT IN'];
     body = 'If they stay quiet this long, the bot drops them. Each bot reply restarts the clock.';
@@ -1021,120 +407,6 @@ function payPips(b, v) {
   return box;
 }
 
-// postList is the sheet's POSTS: each group with every copy under it.
-function postList(v) {
-  const posts = el('div', 'mp-posts');
-  for (const g of postGroups(v)) {
-    const h = el('div', 'mp-group');
-    h.append(el('b', g.cur.state === 'failed' ? 'red' : g.cur.state === 'posted' ? 'grn' : '', postMark(g.cur)), el('span', 'name', g.name));
-    if (g.copies.length > 1) h.append(el('span', 'times', `×${g.copies.length}`));
-    posts.append(h);
-    g.copies.forEach((p, i) => {
-      const r = el('div', 'mp-post' + (p === g.cur ? '' : ' old'));
-      r.append(el('span', 'when', hm(p.at)));
-      const bar = el('span', 'mp-bar' + (p.state === 'failed' ? ' failed' : ''));
-      if (p.state === 'posted') {
-        const me = el('i', 'me'), after = el('i', 'after' + (p.after > BURIED ? ' red' : ''));
-        after.style.setProperty('width', `${Math.min(1, p.after / 25) * 96}%`);
-        bar.append(me, after);
-      }
-      r.append(bar, el('span', 'n' + (p.state === 'failed' || p.after > BURIED ? ' red' : ''),
-        p.state === 'failed' ? errCode(p.error) : p.state === 'posting' ? '…' : `${p.after}↑`));
-      if (p.resend) r.append(resendButton(v, p));
-      tip(r, () => [[{ t: g.name, c: 'nm' }], copyLine(p, i)]);
-      posts.append(r);
-    });
-  }
-  return posts;
-}
-
-function openMealSheet(v, _key, keep) {
-  saleSheet = { id: v.id, meal: true };
-  const restore = sheetFor(v, keep);
-  const top = el('div', 'ms-top');
-  const dot = el('span', 'ms-mess');
-  dot.style.setProperty('--m', messColor(v.mess));
-  const diet = el('span', 'ms-diet');
-  diet.append(svgEl(dietMark(v.diet)));
-  top.append(dot, diet, el('span', 'ms-meal', `${v.mess.toUpperCase()} ${mealLabel(v).toUpperCase()}`));
-  if (v.state === 'active') {
-    const cd = el('b', 'sb-count small');
-    cd.dataset.until = v.ends;
-    cd.dataset.fmt = 'mins';
-    top.append(cd);
-  } else {
-    top.append(el('span', 'sb-chip ' + (won(v) ? 'grn' : ''), v.state.replace('_', ' ').toUpperCase()));
-  }
-  sheet.append(top);
-  sheet.append(priceChart(v));
-  if (v.state === 'active') sheet.append(saleTaskActions(v));
-
-  sheet.append(el('div', 'sec', 'POSTS'));
-  sheet.append(postList(v));
-
-  sheet.append(el('div', 'sec', `${v.history.length} ${v.history.length === 1 ? 'TRY' : 'TRIES'}`));
-  const tries = el('div', 'mp-tries');
-  for (const x of v.history) {
-    const t = el('div', 'mp-try h-' + x.state + (x.id === v.id ? ' cur' : ''), `${x.state === 'active' ? '' : x.state === 'sold' ? '✓' : '✕'}${x.id}`);
-    tip(t, () => [[{ t: `#${x.id} ${x.state.replace('_', ' ')}`, c: 'nm' }], [{ t: `${hm(x.started)}–${x.ended ? hm(x.ended) : ''} · ${x.buyers} buyers`, c: 'c8' }]]);
-    tries.append(t);
-  }
-  sheet.append(tries);
-  if (v.detail && v.state !== 'active') sheet.append(el('div', 'sb-note', v.detail));
-
-  const acts = el('div', 'sb-acts');
-  const close = el('button', 'sb-act');
-  close.append(el('b', '', '✕'), el('span', '', 'CLOSE'));
-  close.addEventListener('click', closeModal);
-  acts.append(close);
-  sheet.append(acts);
-  tickSales();
-  restore();
-}
-
-// walk is market.Walk: the lowest price the bot takes at t when nobody else
-// is interested.
-function walk(v, t) {
-  const unit = v.max < 20 ? 1 : 5;
-  const frac = Math.min(1, Math.max(0, (v.ends - t) / (2 * 3600)));
-  const w = v.min + Math.ceil(frac * (v.target - v.min) / unit) * unit;
-  return Math.min(Math.max(w, v.min), v.target);
-}
-
-// priceChart: the bot's lowest over the task, offers as dots, now marked.
-function priceChart(v) {
-  const t0 = Math.min(v.started, v.ends - 2 * 3600), t1 = v.ends;
-  const offers = v.buyers.flatMap((b) => b.events.filter((e) => e.kind === 'read' && e.n).map((e) => ({ at: e.at, n: e.n, b })));
-  const lo = Math.floor(Math.min(v.min, ...offers.map((o) => o.n)) / 5) * 5, hi = v.max;
-  const W = 316, H = 118, X0 = 8, X1 = 308, Y0 = 10, Y1 = 100;
-  const x = (t) => X0 + (t - t0) / Math.max(1, t1 - t0) * (X1 - X0);
-  const y = (p) => Y1 - (p - lo) / Math.max(1, hi - lo) * (Y1 - Y0);
-  const s = sv('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%', class: 'chart' });
-  for (const [p, col] of v.target > v.min ? [[v.target, C.gold], [v.min, C.red]] : [[v.min, C.red]]) {
-    s.append(sv('line', { x1: X0, x2: X1, y1: y(p), y2: y(p), stroke: col, 'stroke-opacity': 0.6, 'stroke-dasharray': '3 3' }));
-    s.append(sv('text', { x: X1, y: y(p) - 3, 'text-anchor': 'end', fill: col, class: 'tug-i' }, String(p)));
-  }
-  const n = Math.min(now(), t1);
-  const pts = (a, b) => { const out = []; for (let t = a; t <= b; t += 60) out.push(`${x(t).toFixed(1)},${y(walk(v, t)).toFixed(1)}`); return out.join(' '); };
-  if (v.negotiates) {
-    s.append(sv('polyline', { points: pts(t0, n), fill: 'none', stroke: '#e8ecf3', 'stroke-width': 2 }));
-    s.append(sv('polyline', { points: pts(n, t1), fill: 'none', stroke: '#e8ecf3', 'stroke-opacity': 0.3, 'stroke-width': 2, 'stroke-dasharray': '2 3' }));
-  }
-  s.append(sv('line', { x1: x(v.started), x2: x(v.started), y1: Y0, y2: Y1, stroke: C.dim, 'stroke-dasharray': '1 2' }));
-  for (const o of offers) {
-    const l = look(o.b, v);
-    s.append(sv('circle', { cx: x(o.at), cy: y(o.n), r: 4, fill: l.cls === 'need' || l.cls === 'gone' ? 'none' : l.tone, stroke: l.tone, 'stroke-width': 2 }));
-  }
-  if (v.state === 'active') {
-    s.append(sv('circle', { cx: x(n), cy: y(v.lowest), r: 4.5, fill: v.held ? C.gold : C.veg }));
-    s.append(sv('text', { x: x(n), y: H - 4, 'text-anchor': 'middle', fill: C.veg, class: 'tug-i' }, 'NOW'));
-  }
-  s.append(sv('text', { x: X0, y: H - 4, fill: C.dim, class: 'tug-i' }, hm(t0)));
-  s.append(sv('text', { x: X1, y: H - 4, 'text-anchor': 'end', fill: C.dim, class: 'tug-i' }, hm(t1)));
-  return s;
-}
-
-
 // Operator forms stay open across live updates, preserving entered values.
 function saleActionButton(glyph, label, action) {
   const b = el('button', 'sb-act');
@@ -1142,15 +414,6 @@ function saleActionButton(glyph, label, action) {
   b.append(el('b', '', glyph), el('span', '', label));
   b.addEventListener('click', action);
   return b;
-}
-function saleTaskActions(v) {
-  const acts = el('div', 'sb-acts');
-  acts.append(saleActionButton('✓', 'SOLD + SEND QR', () => saleActionForm(v, 'sold')),
-    saleActionButton('+', 'ADD BUYER', () => saleActionForm(v, 'add')));
-  const stop = saleActionButton('✕', 'STOP SELLING', () => saleActionForm(v, 'stop'));
-  stop.classList.add('red');
-  acts.append(stop);
-  return acts;
 }
 function saleActionForm(v, action, buyer) {
   saleSheet = { id: v.id, editing: true };
@@ -1187,7 +450,9 @@ function saleActionForm(v, action, buyer) {
     const price = field('price', 'Sale price (₹)', buyer ? buyer.agreed || buyer.asked || buyer.offer || '' : '', 'number');
     price.min = '1'; price.max = '10000'; price.step = '1'; price.required = true;
     field('note', 'Note (optional)');
-    form.append(el('p', 'sb-note', 'Confirm only after you sold the meal. This stops negotiation, records it as paid and sends the buyer the meal QR. Other buyers get the usual sold notice.'));
+    form.append(el('p', 'sb-note', v.extra
+      ? `Confirm only after you sold the ${saleWord(v)}. This stops negotiation, records it as paid and sends the buyer the QR. Other buyers get the usual sold notice.`
+      : 'Confirm only after you sold the meal. This stops negotiation, records it as paid and sends the buyer the meal QR. Other buyers get the usual sold notice.'));
   } else if (action === 'add') {
     form.append(el('p', 'sb-note', 'The bot will send this buyer its opening quote.'));
   } else if (action === 'stop') {
@@ -1201,7 +466,7 @@ function saleActionForm(v, action, buyer) {
   const submit = saleActionButton(action === 'stop' ? '✕' : '✓', action === 'sold' || action === 'mute' ? 'CONFIRM' : titles[action], () => {});
   submit.type = 'submit';
   if (action === 'stop') submit.classList.add('red');
-  acts.append(submit, saleActionButton('✕', 'CANCEL', () => buyer ? openBuyerSheet(v, buyer.key) : openMealSheet(v)));
+  acts.append(submit, saleActionButton('✕', 'CANCEL', () => (buyer ? openBuyerSheet(v, buyer.key) : closeModal())));
   form.append(error, acts);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1224,4 +489,165 @@ function saleActionForm(v, action, buyer) {
     } catch (err) { error.textContent = err.message; submit.disabled = false; }
   });
   sheet.append(form);
+}
+
+// saleInformation is a fold with who bought, at what price, and how many
+// buyers the bot reached. It is read-only: payment warnings here never
+// pause selling.
+function saleInformation(v) {
+  const buyers = v.buyers || [];
+  const winner = buyers.find((b) => b.state === 'bought');
+  const contacted = buyers.filter((b) => b.events.some((e) => ['prompt', 'buy_post', 'nudged'].includes(e.kind)) || b.bot_msgs > 0).length;
+  const declined = buyers.filter((b) => b.state === 'passed').length;
+  const dropped = buyers.filter((b) => ['skipped', 'timed_out', 'told_sold'].includes(b.state)).length;
+
+  const box = fold('sb-fold', 'sale', 'ABOUT THIS SALE',
+    winner ? `Sold to ${winner.name || winner.phone || 'buyer'}` : cap(v.state.replaceAll('_', ' ')));
+  const body = box.lastChild;
+  if (winner) {
+    const st = el('div', 'sb-status grn');
+    st.append(el('b', 'big', rup(v.pay?.amount || winner.agreed || winner.asked || 0)), el('b', 'ttl', 'AGREED PRICE'),
+      el('p', '', `${winner.name || winner.phone || 'The buyer'} bought it.`));
+    body.append(st);
+  }
+  const strip = el('div', 'sb-strip');
+  for (const [k, n, cls, why] of [['Recorded', buyers.length, '', ''], ['Contacted', contacted, 'grn', ''],
+    ['Declined', declined, declined ? 'red' : 'dim', ''], ['Dropped', dropped, 'dim', 'Skipped, timed out or told sold']]) {
+    const c = el('div');
+    if (why) c.title = why;
+    c.append(el('small', '', k), el('b', cls, String(n)));
+    strip.append(c);
+  }
+  body.append(strip, el('p', 'sb-note', 'Counts cover buyers the bot recorded, not everyone who saw a group post. Dropped means skipped, timed out or told sold. CHECK flags are for you to review and do not pause selling.'));
+
+  return box;
+}
+
+// fold is a themed <details>: a Pixel title, a line of context and a
+// chevron. key lets sheetFor reopen it after a live redraw.
+function fold(cls, key, title, sub) {
+  const d = el('details', cls);
+  d.dataset.fold = key;
+  const s = el('summary');
+  s.append(el('b', 'ttl', title));
+  if (sub) s.append(el('span', 'sub', sub));
+  const chev = el('i', 'chev', '›');
+  chev.setAttribute('aria-hidden', 'true');
+  s.append(chev);
+  d.append(s, el('div', 'fold-body'));
+  return d;
+}
+
+// convoCache holds each conversation once fetched, by sale and buyer, so
+// a live redraw of the sheet draws it at once. Each open still fetches in
+// the background and redraws only when a message changed.
+const convoCache = new Map();
+
+// conversationFold loads the retained messages with buyer b when it
+// opens. title defaults to the buyer's name.
+function conversationFold(v, b, title) {
+  const l = look(b, v);
+  const d = fold('sb-convo ' + l.cls, 'convo:' + b.key, title || (b.name || b.phone || 'Buyer').toUpperCase(), cap(stateWord(b, l)));
+  const content = d.lastChild;
+  content.setAttribute('aria-live', 'polite');
+  const url = `api/sale-conversation?id=${encodeURIComponent(v.id)}&buyer=${encodeURIComponent(b.key)}`;
+  const ck = v.id + ':' + b.key;
+  let shown = null; // the messages this fold last drew, as JSON
+  const draw = (messages) => {
+    shown = JSON.stringify(messages);
+    content.replaceChildren();
+    if (!messages.length) content.append(el('p', 'sb-note', 'Nothing recorded for this sale. Messages from before recording started are not kept.'));
+    let day = v.date;
+    for (const m of messages) {
+      const md = ymd(m.at);
+      content.append(chatBubble(m, b, url, md === day ? '' : dayWord(md)));
+      day = md;
+    }
+    if (messages.length) content.append(el('p', 'sb-note', 'Only messages since recording started are kept. A missing picture may have expired or failed to download.'));
+    content.dataset.loaded = 'true';
+  };
+  d.fill = () => { if (convoCache.has(ck)) draw(convoCache.get(ck)); };
+  let loading = false;
+  d.addEventListener('toggle', async () => {
+    if (!d.open || loading) return;
+    loading = true;
+    if (!content.dataset.loaded) content.replaceChildren(el('p', 'sb-note', 'Loading the conversation…'));
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      if (!r.ok) throw new Error();
+      const messages = await r.json();
+      convoCache.set(ck, messages);
+      if (d.isConnected && JSON.stringify(messages) !== shown) draw(messages);
+    } catch {
+      // A failed refresh leaves a chat already on screen as it is.
+      if (!content.dataset.loaded) {
+        const err = el('p', 'sb-note red', 'Could not load the conversation. Close it and open it again to retry.');
+        err.setAttribute('role', 'alert');
+        content.replaceChildren(err);
+      }
+    } finally {
+      loading = false;
+    }
+  });
+  return d;
+}
+
+// payCard draws a WhatsApp Pay message like WhatsApp does: the amount
+// large, then who it went to and the time. m.text is "Paid INR 65.00",
+// then the buyer's note on the next line. It returns null for a payment
+// whose amount couldn't be read, which shows as plain text.
+function payCard(m) {
+  const [first, ...rest] = m.text.split('\n');
+  const amt = /^Paid INR (\d+)\.(\d\d)$/.exec(first);
+  if (!amt) return null;
+  const card = el('div', 'cv-pay');
+  const top = el('div', 'cv-pay-top');
+  top.append(el('span', 'cv-pay-amt', `₹${Number(amt[1]).toLocaleString('en-IN')}${amt[2] === '00' ? '' : '.' + amt[2]}`));
+  const note = rest.join('\n').replace(/^Note: /, '');
+  if (note) top.append(el('span', 'cv-pay-note', note));
+  const foot = el('div', 'cv-pay-foot');
+  const what = el('div', 'cv-pay-what');
+  what.append(el('span', '', m.from_me ? 'Sent by you' : 'Sent to you'), el('small', '', 'WhatsApp Pay'));
+  const icon = el('span', 'cv-pay-icon', '₹');
+  icon.setAttribute('aria-hidden', 'true');
+  foot.append(icon, what, el('time', 'cv-pay-at', hm(m.at)));
+  card.append(top, foot);
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', `WhatsApp Pay, ${top.firstChild.textContent}${note ? ', note: ' + note : ''}`);
+  return card;
+}
+
+const ATTACHMENT_WORD = { image: 'Picture', audio: 'Voice note or audio', video: 'Video', document: 'Document' };
+
+// chatBubble draws one message: the buyer's on the left, yours and the
+// bot's on the right, and anything to check outlined in egg yellow. day
+// names the date when it differs from the message before.
+function chatBubble(m, b, url, day) {
+  const row = el('article', 'cv-msg' + (m.from_me ? ' me' : '') + (m.checking ? ' chk' : ''));
+  row.append(el('small', 'cv-who', `${m.from_me ? 'YOU / BOT' : (b.name || b.phone || 'BUYER').toUpperCase()} · ${day ? day.toUpperCase() + ' ' : ''}${hm(m.at)}`));
+  if (m.checking) {
+    const w = el('div', 'cv-check');
+    w.append(el('b', 'sb-chip egg', 'CHECK'), el('span', '', m.checking));
+    row.append(w);
+  }
+  const pay = m.kind === 'payment' && payCard(m);
+  if (pay) row.append(pay);
+  else if (m.text) row.append(el('p', 'cv-text', m.text));
+  const media = url + '&media=' + encodeURIComponent(m.id);
+  if (m.media && ['audio', 'video', 'document'].includes(m.kind)) {
+    const a = el('a', 'sb-chip cv-file', `↓ ${m.kind.toUpperCase()}`);
+    a.href = media;
+    a.download = 'attachment';
+    a.setAttribute('aria-label', `Download ${m.kind}`);
+    row.append(a);
+  } else if (m.media) {
+    const img = el('img');
+    img.src = media;
+    img.alt = m.from_me ? 'Picture sent to the buyer' : 'Picture the buyer sent';
+    img.loading = 'lazy';
+    row.append(img);
+  } else if (ATTACHMENT_WORD[m.kind]) {
+    row.append(el('p', 'cv-text dim', `${ATTACHMENT_WORD[m.kind]} unavailable. It may have been over 10 MiB or failed to download.`));
+  }
+  return row;
 }

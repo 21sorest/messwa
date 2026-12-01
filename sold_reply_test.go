@@ -58,7 +58,7 @@ func TestNewBuyerAfterMealSold(t *testing.T) {
 					}
 				}
 				settle()
-				if got := texts(sentTo(f.conn.messages(), buyerB)); strings.Join(got, "|") != "sorry, sold" {
+				if got := texts(sentTo(f.conn.messages(), buyerB)); len(got) != 1 || !isSold(f.cfg, got[0]) {
 					t.Fatalf("new buyer got %q", got)
 				}
 				if b := buyerState(t, f, id, buyerB); b.State != store.BuyerToldSold {
@@ -79,10 +79,10 @@ func TestNewBuyerAfterMealSold(t *testing.T) {
 				f.conn.emit(replyTo(buyerB, f.group, offer, "still available?"))
 				f.conn.emit(replyTo(stranger, f.group, offer, "buy"))
 				settle()
-				if got := texts(sentTo(f.conn.messages(), buyerB)); strings.Join(got, "|") != "sorry, sold" {
+				if got := texts(sentTo(f.conn.messages(), buyerB)); len(got) != 1 || !isSold(f.cfg, got[0]) {
 					t.Fatalf("repeat buyer got %q", got)
 				}
-				if got := texts(sentTo(f.conn.messages(), stranger)); strings.Join(got, "|") != "sorry, sold" {
+				if got := texts(sentTo(f.conn.messages(), stranger)); len(got) != 1 || !isSold(f.cfg, got[0]) {
 					t.Fatalf("new buyer after restart got %q", got)
 				}
 			})
@@ -182,7 +182,7 @@ func TestSoldReplyStopsFifteenMinutesAfterSale(t *testing.T) {
 		time.Sleep(time.Until(soldAt.Add(14*time.Minute + 55*time.Second)))
 		f.conn.emit(replyTo(buyerB, f.group, offer, "buy"))
 		settle()
-		if got := texts(sentTo(f.conn.messages(), buyerB)); strings.Join(got, "|") != "sorry, sold" {
+		if got := texts(sentTo(f.conn.messages(), buyerB)); len(got) != 1 || !isSold(f.cfg, got[0]) {
 			t.Fatalf("inside window got %q", got)
 		}
 		cancel()

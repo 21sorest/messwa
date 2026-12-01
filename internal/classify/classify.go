@@ -248,14 +248,22 @@ func contains(ss []string, s string) bool {
 var (
 	atPrice     = regexp.MustCompile(`@\s*(\d{1,4})`)
 	rupeePrice  = regexp.MustCompile(`(?:rs\.?|₹|inr)\s*(\d{1,4})|(\d{1,4})\s*(?:rs\b|/-|₹|rupees)`)
+	clockTime   = regexp.MustCompile(`\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\b\.?)?`)
 	quantityPat = regexp.MustCompile(`\bx\s?([2-9])\b|\b([2-9])\s?x\b`)
 )
 
 // Price returns the asking price, if the post states one: "@30", "rs 30",
 // "30/-", or a lone number like "Sell bakul veg 20".
 func Price(t Text) (int, bool) {
+	// A clock time like "12:30" or "@12:30pm" is never the price.
+	raw, tokens := t.raw, t.tokens
+	if clockTime.MatchString(raw) {
+		// A separator, not a space, so "@" or "2 ₹" can't match across it.
+		raw = clockTime.ReplaceAllString(raw, " | ")
+		tokens = strings.Fields(Normalize(raw))
+	}
 	for _, re := range []*regexp.Regexp{atPrice, rupeePrice} {
-		if m := re.FindStringSubmatch(t.raw); m != nil {
+		if m := re.FindStringSubmatch(raw); m != nil {
 			for _, g := range m[1:] {
 				if v, err := strconv.Atoi(g); err == nil {
 					return v, true
@@ -263,7 +271,7 @@ func Price(t Text) (int, bool) {
 			}
 		}
 	}
-	for _, tok := range t.tokens {
+	for _, tok := range tokens {
 		if v, err := strconv.Atoi(tok); err == nil && v >= 5 && v <= 1000 {
 			return v, true
 		}

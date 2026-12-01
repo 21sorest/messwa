@@ -65,6 +65,8 @@ type fakeConn struct {
 	// hold, when set, keeps each group post waiting until it is closed or
 	// the send's context ends, like a slow send through whatsmeow.
 	hold chan struct{}
+	// media answers Download, by direct path.
+	media map[string][]byte
 }
 
 func newFakeConn(group types.JID) *fakeConn {
@@ -147,6 +149,16 @@ func (f *fakeConn) PNForLID(_ context.Context, lid types.JID) types.JID {
 
 // SavedContact checks each JID and the number or LID lids maps it to, as
 // wa.SavedContact does.
+// Download returns the image registered under the message's direct path.
+func (f *fakeConn) Download(_ context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if data, ok := f.media[msg.GetDirectPath()]; ok {
+		return data, nil
+	}
+	return nil, errors.New("no such media")
+}
+
 func (f *fakeConn) SavedContact(_ context.Context, jids ...types.JID) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -516,7 +528,7 @@ func TestSellTaskTurnsAndExpiry(t *testing.T) {
 		f.conn.emit(f.reply(buyerA, "interested"))
 		f.conn.emit(f.reply(buyerB, "me"))
 		synctest.Wait()
-		// A passes, B lets the two minutes run out.
+		// A passes, B lets their turn run out.
 		time.Sleep(time.Second)
 		f.conn.emit(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: buyerA}, ID: "pass", Timestamp: time.Now()},
 			Message: &waE2E.Message{Conversation: proto.String("not interested")}})
@@ -524,7 +536,7 @@ func TestSellTaskTurnsAndExpiry(t *testing.T) {
 		if got := sentTo(f.conn.messages(), buyerB); len(got) != 3 || got[0].text != "ok 1" {
 			t.Fatalf("B's turn didn't start: %+v", got)
 		}
-		time.Sleep(3 * time.Minute)
+		time.Sleep(payTurn + time.Minute)
 		synctest.Wait()
 		buyers, _ := f.st.SellTaskBuyers(ctx, id)
 		if len(buyers) != 2 || buyers[0].State != store.BuyerPassed || buyers[1].State != store.BuyerTimedOut {

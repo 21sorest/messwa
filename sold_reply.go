@@ -90,5 +90,5 @@ func (m *sellManager) sendLateSold(ctx context.Context, t store.SellTask, peer t
 	ctx, cancel := context.WithDeadline(ctx, t.EndedAt.Add(store.SoldReplyWindow))
 	defer cancel()
 	gate := &taskGate{m: m, id: t.ID}
-	return sendReply(ctx, gate.sendSoldNotice, peer, reply{"sorry, sold"})
+	return sendReply(ctx, gate.sendSoldNotice, peer, saleLinesFor(m.cfg, t.Mess, t.Diet, t.Meal, t.Extra, t.Date, t.EndsAt, nil).sold())
 }

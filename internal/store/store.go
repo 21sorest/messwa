@@ -99,7 +99,7 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	os.Chmod(path, 0o600)
-	if _, err := db.Exec(recurringSchema + attentionSchema + schema + logSchema + deliverySchema + priceSchema + accountSchema + factSchema + sellTaskSchema + sellScheduleSchema + sellEventSchema + settingsSchema + friendMealSchema + galaSchema); err != nil {
+	if _, err := db.Exec(conversationSchema + recurringSchema + attentionSchema + alertSchema + visitSchema + schema + logSchema + deliverySchema + priceSchema + accountSchema + factSchema + sellTaskSchema + sellScheduleSchema + sellEventSchema + settingsSchema + friendMealSchema + galaSchema + pushSchema); err != nil {
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO account_ids SELECT id FROM users`); err != nil {
@@ -145,6 +145,8 @@ func Open(path string) (*Store, error) {
 		{"sell_schedules", "attempts INTEGER NOT NULL DEFAULT 0"},
 		{"sell_schedules", "retry_at INTEGER NOT NULL DEFAULT 0"},
 		{"sell_tasks", "autopilot INTEGER NOT NULL DEFAULT 0"},
+		{"sell_tasks", "extra TEXT NOT NULL DEFAULT ''"},
+		{"sell_schedules", "extra TEXT NOT NULL DEFAULT ''"},
 		{"sell_task_offers", "error TEXT NOT NULL DEFAULT ''"},
 		{"sell_task_offers", "revoked_at INTEGER NOT NULL DEFAULT 0"},
 		{"sell_task_offers", "revoke_error TEXT NOT NULL DEFAULT ''"},
@@ -152,10 +154,16 @@ func Open(path string) (*Store, error) {
 		// Accounts made before self sign-up were all made by an admin.
 		{"users", "status TEXT NOT NULL DEFAULT 'active'"},
 		{"users", "status_at INTEGER"},
+		{"attention_resolved", "kind TEXT NOT NULL DEFAULT ''"},
+		{"attention_resolved", "resolved_at INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if _, err := db.Exec("ALTER TABLE " + c.table + " ADD COLUMN " + c.col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
+	}
+	if err := migratePaymentText(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate payment messages: %w", err)
 	}
 	st := &Store{db: db}
 	if err := st.migrateOwnership(context.Background()); err != nil {
@@ -651,6 +659,9 @@ func (s *Store) Prune(ctx context.Context, dmBefore, listingsBefore time.Time) e
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := s.pruneAlertSends(ctx, time.Now().Add(-24*time.Hour)); err != nil {
 		return err
 	}
 	return s.pruneLog(ctx, listingsBefore)

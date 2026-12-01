@@ -3,8 +3,7 @@
 // sort and filter buttons along the bottom.
 //
 // It shows sellers' names and phone numbers from the groups. From DMs it
-// shows admins only their own sell tasks' buyers: names, numbers, and what
-// the bot read from their messages, never the messages themselves. People
+// shows sellers their own sale buyers and retained sale conversations. People
 // sign in with a messwa account; the only write endpoints are for their own
 // account (password, mess API key, MCP tokens) and, for admins, settings
 // and sell task operator actions.
@@ -91,6 +90,7 @@ type scheduledSale struct {
 	Date      string  `json:"date"`
 	Meal      string  `json:"meal"`
 	BaseMeal  string  `json:"base_meal"`
+	Extra     string  `json:"extra,omitempty"`
 	ForFriend bool    `json:"for_friend,omitempty"`
 	Friend    string  `json:"friend,omitempty"`
 	Mess      string  `json:"mess,omitempty"`
@@ -117,7 +117,7 @@ func scheduledSales(ctx context.Context, srv *mcpserver.Server) ([]scheduledSale
 		if sc.State != store.ScheduleWaiting {
 			continue
 		}
-		v := scheduledSale{ID: sc.ID, Date: sc.Date, Meal: sc.Meal, At: srv.ScheduledAt(sc).Unix(), Ends: sc.EndsAt.Unix(),
+		v := scheduledSale{ID: sc.ID, Date: sc.Date, Meal: sc.Meal, Extra: sc.Extra, At: srv.ScheduledAt(sc).Unix(), Ends: sc.EndsAt.Unix(),
 			Min: float64(sc.MinPaise) / 100, Max: float64(sc.MaxPaise) / 100, Autopilot: sc.Autopilot}
 		v.Opens, v.OpensAfter = opensAt(srv, sc.Date, sc.Meal)
 		v.BaseMeal, _, _ = strings.Cut(sc.Meal, "#")
@@ -180,15 +180,16 @@ type marketSale struct {
 // Handler serves the page at / and its data at /api/state and /api/listing.
 // /api/events is a server-sent event stream that fires when hub does.
 // Everything except the sign-in page needs a session from acc; see
-// pageRoles and requireRole.
-func Handler(cfg *config.Config, srv *mcpserver.Server, hub *Hub, acc *accounts.Accounts) http.Handler {
+// pageRoles and requireRole. readsScreenshots reports whether the server
+// can read payment screenshots.
+func Handler(cfg *config.Config, srv *mcpserver.Server, hub *Hub, acc *accounts.Accounts, readsScreenshots bool) http.Handler {
 	mux := http.NewServeMux()
 	files, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", pages(assets(files)))
 	member := func(h http.HandlerFunc) http.Handler { return requireRole(accounts.Member, h) }
 	regs := newRegCache(acc)
 	authRoutes(mux, acc, srv, regs, "http://"+cfg.MCP.Listen+"/mcp")
-	settingsRoutes(mux, cfg, srv)
+	settingsRoutes(mux, cfg, srv, readsScreenshots)
 	upiQRRoutes(mux)
 	onboardingRoutes(mux, cfg, srv)
 	setupUPIRoutes(mux, cfg, srv)
@@ -249,8 +250,12 @@ func Handler(cfg *config.Config, srv *mcpserver.Server, hub *Hub, acc *accounts.
 	}))
 
 	attentionRoutes(mux, srv)
+	homeRoutes(mux, cfg, srv)
+	pushRoutes(mux, cfg, srv)
 	recurringRoutes(mux, srv)
 	mux.Handle("GET /api/sales", member(salesHandler(cfg, srv, regs)))
+	mux.Handle("GET /api/recap", member(recapHandler(cfg, srv, regs)))
+	mux.Handle("GET /api/meal-extras", member(mealExtrasHandler(cfg, srv, regs)))
 	mux.Handle("GET /api/insights", requireRole(accounts.Admin, insightsHandler(cfg, srv)))
 	mux.Handle("PUT /api/insights/gala", requireRole(accounts.Admin, galaHandler(srv)))
 

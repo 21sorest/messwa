@@ -4,7 +4,7 @@ messwa links to WhatsApp as a companion device (via [whatsmeow](https://github.c
 
 The WhatsApp access limits live in the binary. Ingest drops every chat outside the allowed set before anything touches disk, and WhatsApp MCP tools read only that stored data. Optional portal tools separately read your own registrations and current QR, using the mess API key saved on your messwa account.
 
-By default the `run` service and MCP tools are read-only: no messages, read receipts or presence are sent. Your phone keeps showing messages as unread and notifications don't change. Two things can send, and both are off until you ask for them: the explicitly armed `deliver-qr` command, and sell tasks, which a user starts over MCP after enabling sell tasks on their account page (see [Sell tasks](#sell-tasks)). After a sale, both react ✅ to their own offer posts. `mark-sold` sends only that ✅, after recording a sale you finished yourself.
+By default the `run` service and MCP tools are read-only: no messages, read receipts or presence are sent. Your phone keeps showing messages as unread and notifications don't change. Three things can send, and all three are off until you ask for them: the explicitly armed `deliver-qr` command, sell tasks, which a user starts over MCP after enabling sell tasks on their account page (see [Sell tasks](#sell-tasks)), and per-user WhatsApp self-alerts (`alerts.whatsapp`), which message your own WhatsApp number ("Message Yourself") when something in your attention inbox needs you (refunds, blocked sales, failed posts; note that WhatsApp may sync companion-sent self-messages quietly without a phone banner). After a sale, `deliver-qr` and sell tasks react ✅ to their own offer posts. `mark-sold` sends only that ✅, after recording a sale you finished yourself.
 
 ## What gets stored
 
@@ -116,7 +116,7 @@ Until the key has moved, the first admin's portal reads (MCP, the sales page, th
 - Each slot is one listing, showing its price, "?" when none was stated, FREE, or SWAP with the mess wanted. The corners show the diet mark, the meal, and the quantity. The bar along the bottom drains as the meal's serving window runs out. Listings posted in the last 2 minutes shine, and an amber dot means someone other than the seller ticked it.
 - The bottom row sorts by recency or price (click again to flip), filters by diet on Kadamba and Bakul, filters by meal, shows sold and withdrawn listings, and switches to buy requests.
 - Hovering a slot shows the seller, phone, groups, times and the original text. Clicking opens every copy of the post and a button that opens a draft to the seller. Nothing is sent from messwa.
-- SETTINGS in the header opens the [settings page](#settings-page). Its YOU tab picks your messaging app: WhatsApp (`wa.me`) or Beeper Desktop (`beeper://compose/whatsapp/phone/...`). The message button then opens that app. The choice is saved in the browser. Beeper links only work in Beeper Desktop, so phones and tablets always open WhatsApp.
+- The message button opens WhatsApp (`wa.me`). On the [settings page](#settings-page), Advanced has "Open chats in Beeper" to open Beeper Desktop (`beeper://compose/whatsapp/phone/...`) instead. The choice is saved in the browser. Beeper links only work in Beeper Desktop, so phones and tablets always open WhatsApp.
 - With Beeper picked and `dashboard.beeper_db` set, each copy of a post in the listing is also a link to that message in its group (`beeper://select-thread/whatsapp/<room>/<sortKey>`). messwa finds it in Beeper's `index.db`, opened read-only: the room by the group's JID, the message by its timestamp and the seller's ID. Beeper's room IDs and sortKeys are the same on every device, so the database of a Beeper Server on this machine works for Beeper Desktop on a laptop. These groups delete messages after 24 hours, so older copies have no link. In Docker, mount the Beeper data folder with a `compose.override.yaml`:
 
   ```yaml
@@ -141,7 +141,7 @@ While a [sell task](#sell-tasks) runs, users get a MY SALE box above the board, 
 - **Clock.** Minutes until the meal ends. A ✓ or ✕ once the task is over.
 - **Price bar.** Your floor on the left, the opening price on the right. The green part is every price the bot takes right now, the arrow is its lowest, and the gold tick is the target it picked from the market's median ask. With `smart_haggle` on, the lowest slides left over the last two hours, and 🔒 means it's held at the target because three or more buyers are active. With it off, the lowest is your floor all the time. Dots are buyers' offers, hollow when the buyer needs you.
 - **Posts.** One pill per group, showing its newest copy, with ×3 when the bot posted there three times. Gold is your post and the bar after it is the listings posted in that group since, red once more than 15 have buried it. A dashed red pill failed, with WhatsApp's error code (479 and the like). While the task runs, ↻ on a failed pill posts the offer in that group again; if it fails again, the new pill gets its own ↻.
-- **Buyers.** Pixel heads in reply order, the same heads as on the sales page. The border is their state: blue haggling, gold agreed and waiting, green paying (the ring is their two minutes), red needs you (!), amber check (?, usually a screenshot instead of a WhatsApp Pay payment), grey gone. ♥ marks a saved contact. The chip under a head is their price.
+- **Buyers.** Pixel heads in reply order, the same heads as on the sales page. The border is their state: blue haggling, gold agreed and waiting, green paying (the ring is their five minutes), red needs you (!), amber check (?, usually a screenshot instead of a WhatsApp Pay payment), grey gone. ♥ marks a saved contact. The chip under a head is their price.
 - **Squares, top right.** Every task for this meal, so a restart doesn't lose the story: grey crossed cancelled, green live or sold.
 - **Market.** Every open listing for the same meal and mess, cheapest first, yours in gold. Your listing also gets a gold outline on the board.
 
@@ -153,19 +153,35 @@ The MCP tools are `mark_sell_task_sold`, `add_sell_task_buyer`, `mute_sell_task_
 
 ### Settings page
 
-Everyone edits their own selling settings on the OFFER, REPOST, BUYERS and MESSAGES tabs: the sell-task switch, offer groups, prices in posts, repost rules, buyer policy, handoff, image payments, unsaved chat retention, the monthly target and what the bot says to buyers. These settings are stored in that user's database and apply to their next actions and supported live task settings. New users start with conservative selling defaults, including image payments off and blank WhatsApp Pay payments accepted. Their sell-task switch starts at `[mcp] new_user_sell_tasks`, off unless the operator sets it. File values remain the fallback for the migrated admin. There is no configured phone number or UPI address to migrate: sender identity comes from the user's device and payment prompts use WhatsApp Pay.
+Everyone edits their own selling settings on `settings.html`. They are stored in that user's database and apply to their next actions and supported live task settings. New users start with conservative selling defaults, including image payments off and blank WhatsApp Pay payments accepted. Their sell-task switch starts at `[mcp] new_user_sell_tasks`, off unless the operator sets it. File values remain the fallback for the migrated admin. There is no configured phone number or UPI address to migrate: sender identity comes from the user's device and payment prompts use WhatsApp Pay.
 
-`settings.html` has YOU, OFFER, REPOST, BUYERS and MESSAGES tabs for everyone. The MARKET and CALENDAR tabs change messwa for everyone, so only admins get them:
+The main settings read as one sentence. Each underlined blank opens a picker:
 
-| Tab | Settings |
+> Post my meals in **3 groups**, going up **15 min before it starts**. Sell to **anyone**, **the bot closes the deal**, and haggle **smart**. Take payment by **UPI** 🛡. Repost **when my post gets buried**.
+
+| Blank | Settings |
 | --- | --- |
-| YOU | messaging app (this browser only), `hide_snacks` |
-| OFFER | `[mcp] sell_tasks`, `[sell] groups` or `group_count`, `post_gap`, `show_price`, `mention_extras`, `[sales] monthly_fee`, `[sell] list_at`, `nudge`, with a preview of the group post |
-| REPOST | `[sell] repost`, `repost_messages`, `repost_listings`, `max_reposts` |
-| BUYERS | `[sell] buyers`, `handoff`, `accept_plain_dms`, `message_buy_posts`, `accept_payment_images`, `upi`, `accept_unreadable_payments`, `[dms] retention` |
-| MESSAGES | `[sell] own_wording`, `messages`: every DM the bot sends a buyer, see [Bot wording](#bot-wording) |
-| MARKET | `[sold]` emojis, closed emojis, words and `admins_count`, `[dedupe] window` |
-| CALENDAR | meal times, `[[seasons]]`, each mess's `veg_only` |
+| groups | `[sell] groups` or `group_count` |
+| going up | `[sell] list_at`, dragged on a time strip around the meal |
+| sell to | `[sell] buyers` |
+| closes the deal | `[sell] handoff` |
+| haggle | `[sell] smart_haggle` |
+| payment | `[sell] accept_payment_images` (UPI or WhatsApp Pay), `upi`, and the payment checks slider (below) |
+| repost | `[sell] repost`, `repost_messages`, `repost_listings`, `max_reposts` |
+
+The payment checks slider has three stops over two settings:
+
+| Stop | `accept_unreadable_payments` | `payee_name` |
+| --- | --- | --- |
+| Trust everything | on | empty |
+| Check screenshots | off | empty |
+| Check name too | off | your banking name |
+
+A saved mix that is none of these (blank notices count and a name is set) stays as it is until the slider moves.
+
+ADVANCED, under the sentence, has the rest: `post_gap`, `show_price`, `mention_extras` with a preview of the group post, `accept_plain_dms`, `message_buy_posts`, `[dms] retention`, `[mcp] sell_tasks`, `nudge`, `hide_snacks`, `[sales] monthly_fee`, Beeper (this browser only) and `[sell] own_wording` with `messages`, see [Bot wording](#bot-wording).
+
+`admin-settings.html` (App settings, under the crown in the avatar menu) changes messwa for everyone, so only admins can open it: `[sold]` emojis, closed emojis, words and `admins_count`, `[dedupe] window`, meal times, `[[seasons]]` and each mess's `veg_only`. Its API is `/api/admin/settings`. `/api/settings` covers only the per-user settings, and saving one page keeps what the other saved.
 
 `hide_snacks` is for people who never register for snacks. With it on, that user's board, day track, meal filter, market pulse, sales page, sell reminders and insights act as if snacks don't exist, so dinner is the next meal after lunch. Their MCP `meal_schedule`, `list_listings` and `my_registrations` leave snacks out, and sell tasks refuse snacks. Listings are still classified the same for everyone; a snacks post stays a snacks post. A sell task already running for snacks keeps running and stays visible until it ends.
 
@@ -173,7 +189,7 @@ Edits wait for SAVE. messwa stores what you save in a `settings` table in the us
 
 Saves made in `run`'s own dashboard apply at once: the next sell task, `sell_task_status` and running tasks' reposts, the sold rule, dedupe, pruning, the sales page target and the insights seasons. Turning sell tasks on or off adds or removes their MCP tools for connected agents. A save made from `messwa dashboard` reaches a running `run` within 30 seconds. `veg_only` shows APPLIES ON RESTART: `run` builds its listing classifier once, when it starts.
 
-**Admins set the meal times for everyone.** The CALENDAR tab's times aren't one account's setting: SAVE writes them to `state/meal-times.json` in the main state directory, and every account uses them at once, with no restart. They decide which meal a post that names none is for, sell task deadlines and the price slide toward a meal's end. A save made from `messwa dashboard` reaches a running `run` within 30 seconds. The page refuses times that overlap, end before they start or don't read as HH:MM. Saving the `config.toml` windows back deletes the file. messwa no longer reads meal times from the mess portal; a `meal-times.json` the old portal sync wrote is kept as the starting times.
+**Admins set the meal times for everyone.** The meal times on App settings aren't one account's setting: SAVE writes them to `state/meal-times.json` in the main state directory, and every account uses them at once, with no restart. They decide which meal a post that names none is for, sell task deadlines and the price slide toward a meal's end. A save made from `messwa dashboard` reaches a running `run` within 30 seconds. The page refuses times that overlap, end before they start or don't read as HH:MM. Saving the `config.toml` windows back deletes the file. messwa no longer reads meal times from the mess portal; a `meal-times.json` the old portal sync wrote is kept as the starting times.
 
 Some things stay in `config.toml`: the listen addresses, `state_dir`, `timezone`, `token_env`, `beeper_db`, the top-level `groups`, and meal keywords and mess names and aliases. If a saved value stops fitting the file, for example a `group_count` above the groups it now lists, messwa logs a warning, skips that value and starts anyway.
 
@@ -184,7 +200,7 @@ Some things stay in `config.toml`: the listen addresses, `state_dir`, `timezone`
 - **Sales ledger.** Days across, meals down, for the last four weeks (arrow keys page by week). A sold slot shows the price, the mess, and the buyer's pixel head. Each buyer always gets the same head. An armed slot drains like a listing until the meal ends. ATE means you used the registration yourself. WASTED means the meal ended unsold and unused. Dashed slots are registered meals that haven't ended. Hovering shows the buyer, their number, when they paid, how fast the QR went out, and the median ask for that meal.
 - **Selling from the ledger.** With sell tasks on, the meal being served and the next one are outlined in gold. Click one to pick a lowest and an opening price on a two-handle slider (the tick is the median ask) and confirm. That starts a sell task, the same as `start_sell_task`. Equal handles sell at a fixed price. A meal with a task running shows SELLING and its range. Click it for the buyers so far and three buttons: SOLD + SEND QR (you sold it yourself and the bot sends them the QR; `mark_sell_task_sold` with `send_qr`), EDIT PRICES (`set_sell_task_prices`) and STOP SELLING (`cancel_sell_task`, which deletes the offer posts).
 - **Selling ahead.** Sell a meal before it starts and the offer waits: it goes up at `[sell] list_at` (default 15 minutes before the meal, -30m to 1h30m, under Settings, Offer) and sells till the meal ends. START NOW posts it straight away instead. Your registration and the groups are checked when you click and again when it goes up. A waiting sale shows the time it goes up; click it to start it now, change its prices or unschedule it. It also gets a dashed card on the board, beside your running sales, with its price range, a countdown, START NOW and the autopilot switch. Schedules survive a restart; one that came due while `run` was down starts on the next start if its meal hasn't ended. Selling a scheduled meal by hand drops the schedule. MCP's `start_sell_task` still posts straight away.
-- **Autopilot.** A scheduled sale has an AUTOPILOT switch beside START NOW, off by default. On autopilot the task never waits on you: a buyer it would park for you (paying some other way, going below your lowest, replies it can't read, saying they paid when no payment came, the message limit) is skipped instead, even one offering more than the rest. A skipped buyer holding the payment turn loses it at once and hears `wait dont pay` / `cant do this one sorry`, and the next buyer is asked to pay. A screenshot counts when `accept_payment_images` is on, as it does without autopilot, and the sale is marked unverified the same way. A WhatsApp Pay message counts only with a readable amount, whatever `accept_unreadable_payments` says; nothing is handed off; and the task never pools with another, so another task's rules can't reach it. A WhatsApp Pay payment that matches a price the bot quoted still gets the meal. A payment it can't honour is still listed for you to refund, since only you can send money back. Skips show as `auto_skipped` in the task's events.
+- **Autopilot.** A scheduled sale has an AUTOPILOT switch beside START NOW, off by default. On autopilot the task never waits on you: a buyer it would park for you (paying some other way, going below your lowest, replies it can't read, saying they paid when no payment came, the message limit) is skipped instead, even one offering more than the rest. A skipped buyer holding the payment turn loses it at once and hears `wait dont pay` / `cant do this one sorry`, and the next buyer is asked to pay. A screenshot counts when `accept_payment_images` is on, as it does without autopilot, and the sale is marked unverified the same way. A WhatsApp Pay message with no readable amount counts as the agreed price, or the bot's last ask for a buyer who pays before agreeing, whatever `accept_unreadable_payments` says: the QR goes out, the sale is marked unverified, and Home shows a Check payment card (alerted with QR checks) until you dismiss it. An unreadable screenshot still doesn't count. Nothing is handed off; and the task never pools with another, so another task's rules can't reach it. A WhatsApp Pay payment that matches a price the bot quoted still gets the meal. A payment it can't honour is still listed for you to refund, since only you can send money back. Skips show as `auto_skipped` in the task's events.
 - **Up next.** Once today's last meal is over, tomorrow's first one shows above the ledger as UP NEXT, so you can sell or schedule it the night before. The board's sell card offers it too. It stays out of the grid and the totals.
 - **Friends' meals.** SELL A FRIEND'S MEAL sells someone else's meal through your WhatsApp. Pick the meal, their mess, veg, egg or non-veg, the price range and any extras they registered, and attach their QR (PNG or JPEG, up to 5 MB). The offer reads like yours, extras included, and the buyer gets the friend's QR. Each friend's meal gets its own slot, like `dinner#f1`, so it never touches your own registration, and its sale stays out of the ledger, the regulars and every total. The list shows what became of each one; click a running one to mark it sold, edit its prices or stop it. The meal and QR are kept in the `friend_meals` table. `proxy-meal.json` still works for the same thing from the command line.
 - **Saved this month.** The green bar is what your sales earned back against this month's mess bill. The striped part after it is what the month's wasted meals would have fetched at the median ask. The bill comes from the portal's `/registrations/bill`, the same read as IIITH-mess-MCP's `get_bill`: availed meals plus the projected cost of meals you're registered for, so it grows as you register. When the portal can't be read, the page uses `sales.monthly_fee` from `config.toml` instead.
@@ -246,7 +262,7 @@ Unchecking a saved meal stores a durable, account-specific keep exception. It ca
 
 Rule edits normally affect only newly generated schedules. **Also update its waiting meals** (shown when the rule has some) updates its existing waiting meals while preserving individual overrides. A per-meal edit marks an override. Turning **Active** off stops new generation; previously saved schedules continue unless the change is applied. **Delete** asks before removing the rule and offers a separate option to remove all of that rule's waiting schedules, including overrides. Removed waiting meals are kept out of every rule until restored. Active sales always continue through their existing sale manager.
 
-Registration-read and generation failures appear beside the rule and in the attention inbox, with a link back to that rule. The existing alert resolution/deduplication behavior applies. Browser notifications still require an open dashboard tab; recurring generation itself runs in the service with the browser closed.
+Registration-read and generation failures appear beside the rule and in the attention inbox, with a link back to that rule. The existing alert resolution/deduplication behavior applies. Recurring generation runs in the service with the browser closed, and its failures can reach you as push alerts when Rules is on in the Notifications card (see [Push alerts](#push-alerts)).
 
 
 
@@ -455,7 +471,7 @@ The first buyer must reply privately to the quoted post within ten minutes
 [reposts](#offer-settings) on, the ten minutes run from the last copy.
 Later buyers who quote the same offer join the queue in arrival order. Only
 the current buyer gets payment instructions (`ok 1`, then `pay using whatsapp pay pls, not gpay/upi`,
-then `ill send the qr right after`). That buyer has up to two minutes
+then `ill send the qr right after`). That buyer has up to five minutes
 to pay, or can drop out with `not interested`, `nvm` and the like. The bot finishes checking
 any payment it received on time before it moves on to the next buyer. A
 payment from a previous buyer cannot release the QR after their turn ends.
@@ -503,6 +519,7 @@ isn't today's.
 | `smart_haggle` | none | `false` | Sell tasks only: hold out for the meal's usual price and only come down toward `min_price` near the meal's end, see [Prices](#sell-tasks) |
 | `accept_payment_images` | `-accept-payment-images` | `false` | Count an image from the paying buyer as their payment, unverified, see below |
 | `upi` | none | `""` | Your UPI ID. With `accept_payment_images` on, the pay message comes with a UPI QR for the exact price, see below |
+| `payee_name` | none | `""` | Your banking name. With `GEMINI_API_KEY` set, a read screenshot must show it (or `upi`), see below |
 | `accept_unreadable_payments` | `-assume-unreadable-payment` | `true` | Count a WhatsApp Pay message whose amount stays unreadable after recovery as the agreed price, unverified, see [One-meal QR delivery](#one-meal-qr-delivery) |
 
 With `groups` or `group_count` set, `deliver-qr` without `-peer` posts to
@@ -607,7 +624,7 @@ such a DM joins the same queue, after anyone already in it, if:
   from your phone while the offer is up. This keeps the bot out of a chat
   you're already having.
 
-The buyer then gets the usual payment request and the same two minutes,
+The buyer then gets the usual payment request and the same five minutes,
 and only a matching WhatsApp Pay payment from them releases the QR.
 Everything else works as for quoted replies: one turn per person, the floor
 price, and for sell tasks the send limits. With `handoff = "on_reply"` the
@@ -637,13 +654,13 @@ still matches a contact saved under their number. `-buyers` doesn't apply to
 **Payment images.** Some buyers pay by UPI outside WhatsApp Pay and send a
 screenshot. The bot can't read those, so by default the image doesn't count.
 The buyer hears `cant check screenshots, pay using whatsapp pay pls` once,
-and their two minutes keep running. With `accept_payment_images = true` (or
+and their five minutes keep running. With `accept_payment_images = true` (or
 `-accept-payment-images`), an image counts as the payment if:
 
 - it's an image message, in a DM from the buyer whose payment turn it is;
 - it arrives after the bot sent them the payment prompt, so after they
   agreed a price;
-- it's inside their pay window: their two minutes, or until the meal ends
+- it's inside their pay window: their five minutes, or until the meal ends
   for `-peer`.
 
 Then the sale goes on as after a WhatsApp Pay payment: the QR goes out, the
@@ -653,8 +670,8 @@ paid by image, the sales page shows "By image, not verified" and SOLD ·
 UNVERIFIED, and a sell task ends with a detail that says so.
 
 **Your UPI QR.** With `accept_payment_images` on and `upi` set to your UPI
-ID (BUYERS tab: type it, or 📷 FROM QR reads it from a picture of your UPI
-QR), the pay message asks the buyer to pay on a QR and send the
+ID (settings page, payment blank: type it, or FROM QR reads it from a picture
+of your UPI QR), the pay message asks the buyer to pay on a QR and send the
 screenshot: `ok 50`, `pay on this qr and send the screenshot, ill send the
 meal qr after`. The bot then sends a UPI QR it draws for that buyer, which
 pays your UPI ID exactly the agreed price, with the mess and meal as the
@@ -673,6 +690,38 @@ your UPI app after every such sale and can live with losing a meal now and
 then. Images from other buyers, images sent before the prompt and anything
 after the window never count, and every image the buyer sends during their
 turn that doesn't count is logged with the reason.
+
+**Reading the screenshot.** With `GEMINI_API_KEY` set in the environment
+(`.env` for Docker), the bot reads each screenshot with Google's Gemini
+before it counts: the amount, whether the payment finished, who was paid
+and the UTR. A free AI Studio key is enough. Then:
+
+- a screenshot of a finished payment for the agreed price gets the QR;
+- one for less gets `got 3, 32 more pls`, and the screenshots add up, so
+  the ₹32 top-up gets the QR. A buyer who has paid part keeps the turn
+  until they pay the rest or the meal ends. One payment counts once, even
+  as a crop or a retake: any shared UTR, app transaction ID, image, or
+  amount and time marks it as counted;
+- anything else gets `cant see a payment to me in that, can u send the
+  payment screenshot`, at most twice: a photo, a chat, a receipt that
+  doesn't say the payment went through, one dated before the buyer's
+  turn, or a payment to someone else's name;
+- if Gemini can't be reached, `accept_unreadable_payments` decides, as for
+  WhatsApp Pay: on, the image counts as the agreed price; off (and always
+  on autopilot), no QR goes out, and the log and the buyer's events say the
+  screenshot couldn't be read, so check their chat.
+
+Set `payee_name` (settings page, payment checks on Check name too) to the name UPI apps
+print under "Paid to" or "Banking name". A screenshot passes when it shows
+that name, or your `upi` itself, so payments to your other UPI IDs count.
+Left empty, only the amount is checked. Reading usually takes a few
+seconds; on the free tier, a busy model can make it 20 to 40. Screenshots
+go to Google, and the free tier may use them to improve its models. Without
+`GEMINI_API_KEY` nothing is read, as described above. Even read, an edited
+screenshot gets through, so keep checking your UPI app.
+
+`messwa read-payment [-name NAME] [-upi ID] IMAGE...` reads screenshots without a sale,
+and `-serve` gives a page to upload them.
 
 With `-peer`, the setting and the flag apply too. There's no prompt unless
 you pass `-offer-text`, so any image from the buyer after arming counts:
@@ -832,14 +881,17 @@ missing, the bot requests the full message from the primary device, up to six
 times within 40 seconds. If the amount is still unreadable after that, the
 bot assumes the agreed amount and sends the QR if the sale is still open, and
 logs the assumption with the triggering message ID. This is `[sell]
-accept_unreadable_payments`, on by default (BLANK WHATSAPP PAY COUNTS AS PAID
-on the settings page's Buyers tab), and it applies to sell tasks too, except
-on autopilot. Anyone who can make WhatsApp deliver a payment message without a
+accept_unreadable_payments`, on by default (Trust everything on the settings
+page's payment checks slider), and it applies to sell tasks too. Autopilot
+always assumes, setting or not. A sell task buyer who pays before agreeing
+gets the same treatment at the bot's last ask, without the recovery wait,
+since the phone only ever resends the same shortened copy. Such a sale is
+marked unverified and Home shows a Check payment card until you dismiss it. Anyone who can make WhatsApp deliver a payment message without a
 readable amount gets the QR without paying, so check payments yourself
 afterwards.
 
 With the setting off, or `-assume-unreadable-payment=false` for one run, the
-bot logs a warning and sends nothing. In a group sale the buyer's two minutes
+bot logs a warning and sends nothing. In a group sale the buyer's five minutes
 then run out as usual. Check the buyer's chat and deliver by hand if they
 paid.
 
@@ -940,7 +992,7 @@ wrappers, duplicate note keys and Unicode. No Java objects are deserialized.
 
 Sell tasks are steps 1 to 6 of the selling plan in `instructions/selling-instructions.md`: you tell your agent "sell my lunch for between 30 and 60" and it calls `start_sell_task`. The task runs inside `run`, on its WhatsApp connection, so the board and the rest of MCP keep working during a sale. It uses the same code as `deliver-qr -group -portal-qr`: the registration check, the group posts, the buyer queue, payment matching, the QR delivery and the ✅ on the posts.
 
-Turn them on with the switch on the settings page's OFFER tab, or in `config.toml` and restart `run`:
+Turn them on with "Agents sell over MCP" under Advanced on the settings page, or in `config.toml` and restart `run`:
 
 ```toml
 [mcp]
@@ -954,7 +1006,7 @@ What a task does:
 3. Takes everyone who replies privately to any copy, in reply order. A plain DM that doesn't quote a post counts only with `[sell] accept_plain_dms = true`, under the rules in [Offer settings](#offer-settings). With `[sell] buyers = "unsaved_only"`, saved contacts are skipped and get nothing (see [Saved contacts](#offer-settings)).
    Also goes after people who asked for the meal first. With `[sell] message_buy_posts` (on by default), right after the first copy posts and then every minute, the task finds open buy posts in the groups for the same meal and date that name its mess or no mess, and its diet or no diet. "Open" means not sold, withdrawn or deleted. Each poster gets one private reply to their post, like `have bakul non-veg lunch`, and joins the queue as if they had replied to the offer, so a negotiating task follows with its price. One run of a task messages at most 10 posters, stops while it has 20 or fewer sends left, and never messages anyone already among its buyers, so a restart doesn't repeat it. Tasks with `handoff = on_reply` skip this, and `buyers = "unsaved_only"` still applies. `sell_task_events` logs each one as `buy_post`.
 4. With `max_price` above `min_price`, negotiates with each of them at once (see [Negotiation](#negotiation)). Buyers who agree a price queue to pay, highest price first and in the order they agreed among equal prices. With the two prices equal, every buyer queues to pay that price.
-5. Asks the first buyer in the pay queue to pay their price within two minutes. They can drop out with `not interested`, `nvm` and the like. Then the next buyer gets a turn, as in `deliver-qr -group`.
+5. Asks the first buyer in the pay queue to pay their price within five minutes. They can drop out with `not interested`, `nvm` and the like. Then the next buyer gets a turn, as in `deliver-qr -group`.
 6. Sends the QR after a matching WhatsApp Pay payment (or, with `[sell] accept_payment_images = true`, an unverified image from that buyer after the prompt; see [Payment images](#offer-settings)), stops posting copies, tells everyone else who replied `sold sorry`, reacts ✅ to the meal's offer posts, and ends as `sold`.
 
 Tasks on the same account for the same date, meal, mess and diet share a pool when they negotiate with `handoff = "never"`. Fixed-price and handoff tasks sell separately. The oldest active task posts for the pool, for example `sell bakul non-veg lunch x2 55`. With `show_price`, the shared price is the average of the active tasks' `max_price`, rounded to the price unit; negotiation opens there and can go down to the pool's lowest floor.
@@ -990,7 +1042,7 @@ Until the meal ends, a private reply to a cancelled task's post goes to another 
 
 Each send is written to the database before it goes out: each group post, each negotiation message, each payment prompt, each `sold sorry`, and each once-only line (`only whatsapp pay sorry`, the screenshot reply). The QR goes through the existing delivery ledger. When `run` restarts, it resumes active tasks before reconnecting and never repeats a claimed send. Replies to copies from before the restart still count, and groups that had no copy yet get one, `post_gap` apart. Each repost is claimed with its copy number before it goes out, so a restart never posts the same repost twice, and the next one is due from the last copy's time, not from the restart. A buyer whose turn was under way keeps it, with at least 30 seconds after the restart, so a payment sent while `run` was down still counts. Buyers who were negotiating carry on from the bot's last price, and buyers who had agreed keep their place in the pay queue. A post or QR send that was claimed but never confirmed is not retried. A task with an unconfirmed QR send ends as `failed`; check the buyer's chat. Turning `sell_tasks` off cancels active tasks on the next start.
 
-**New buyers after a sale** get one `sorry, sold` reply during the first 15 minutes after the sale when they privately reply to an offer post, including any repost. With `accept_plain_dms` enabled, a new DM asking about that meal also gets the sold reply, unless an active task can take it. The buyer who paid gets no sold message. Duplicate replies and restarts do not repeat the notice, and the bot stops answering 15 minutes after the sale.
+**New buyers after a sale** get one sold reply (the Sold line from your wording) during the first 15 minutes after the sale when they privately reply to an offer post, including any repost. With `accept_plain_dms` enabled, a new DM asking about that meal also gets the sold reply, unless an active task can take it. The buyer who paid gets no sold message. Duplicate replies and restarts do not repeat the notice, and the bot stops answering 15 minutes after the sale.
 
 #### Changing prices
 
@@ -1027,11 +1079,13 @@ After two counters the next one is its lowest. A buyer still below that after th
 
 **A buyer who passes** gets one lower price before the bot lets them go. Above the target, that's the target. At or below the target, it's halfway from the current price to `min_price` in ₹5 steps, at least one step down: `70` with a floor of 60 becomes `how about 65`. This can go under the lowest the bot would otherwise take right now, since the buyer is leaving anyway; `min_price` still holds. A buyer who has heard `final offer`, or whose price is already `min_price`, ends as `passed` with no counter. So does a buyer who says they bought one elsewhere (`bought already`, `got one`, `nope, got it`): a lower price won't bring them back, even when the same burst also says `nvm`. The task's events show what the bot read as `pass_bought`. The counter shows in the task's events as `pass_counter`. A pass that names a price (`too much, 40?`) is an offer and goes through the offer rules instead.
 
-**Agreeing and paying.** A buyer who agrees gets the usual payment prompt at once, at the agreed price, and reserves the meal for their 2-minute payment turn (in a pool, other meals stay open until every meal in the pool is reserved). While the listing is reserved, other negotiation sessions pause without quoting, nudging or timing out, reposts and buy-post sweeps wait, and no higher offer can preempt the active holder. If the holder pays, waiting buyers cleanly hear `sold sorry`. If the holder times out, passes, or backs out, paused sessions resume immediately and answer any messages they sent while waiting. If another buyer pays a price the bot quoted them before their turn while nobody holds the meal, they get the QR; if someone holds the meal, that payment isn't honoured and the buyer shows in `needs_you` with the amount to send back.
+**Agreeing and paying.** A buyer who agrees gets the usual payment prompt at once, at the agreed price, and reserves the meal for their 5-minute payment turn (in a pool, other meals stay open until every meal in the pool is reserved). While the listing is reserved, other negotiation sessions pause without quoting, nudging or timing out, reposts and buy-post sweeps wait, and no higher offer can preempt the active holder. If the holder pays, waiting buyers cleanly hear `sold sorry`. If the holder times out, passes, or backs out, paused sessions resume immediately and answer any messages they sent while waiting. If another buyer pays a price the bot quoted them before their turn while nobody holds the meal, they get the QR; if someone holds the meal, that payment isn't honoured and the buyer shows in `needs_you` with the amount to send back.
 
 **Buyers who need you.** The bot stops talking to a buyer, without ending the task, when they send two messages it can't read in a row (it restates its price once first), stay below its lowest, ask to pay some other way a second time, say they paid but no WhatsApp Pay payment arrives within a minute, or reach the limit of 6 replies (a two-message reply counts once). `sell_task_status` lists them under `needs_you` with why, a `wa.me` link, the bot's last price and their last offer. To sell to one of them yourself, cancel the task and use `deliver-qr -peer`. Lowering the floor also lists buyers whose offer it now meets; see [Changing prices](#changing-prices).
 
-**A buyer who goes quiet** after the bot's first message gets two follow-ups. After a minute of silence the bot asks `yes or no?` (or `are you buying?`, `interested?`) at the same price. `yes` agrees to it, and `no` counts as a pass, so it gets the one lower price above. After another quiet minute the bot offers one lower price, worked out like the pass counter (`can do 40 if you want it`), and times them out straight away. If they reply later, the bot picks them up again at that lower price (see below). A buyer who writes anything after the first message gets no follow-ups, and the silence below applies instead. Both follow-ups show in the task's events as `nudged` and count toward the 6-reply limit.
+**A payment that lands after the turn.** If a buyer's turn runs out and they then send a screenshot or say they paid, they go back to the front of the pay queue at the price they agreed, with no second prompt. Their next turn counts payments from their first prompt and rereads the screenshots they sent since. A bare "paid" does this once; after that only a new screenshot does. If another buyer gets the meal first, the late payer hears `sold sorry` and shows as a refund due for their agreed price. This lives in memory, so a restart forgets who paid late.
+
+**A buyer who goes quiet** after the first price gets one lower price as a bare number after two minutes, then times out with no further follow-ups. A later reply resumes negotiation at that price. A buyer who writes after the first price gets no silence follow-up. At the floor, nothing more is sent. The discount is recorded as `nudged` and counts toward the reply limit.
 
 A negotiation times out when the buyer has been quiet for `[sell] negotiation_silence` (10 minutes by default, 1 to 30) after the bot's last message, or after six minutes in all, or the silence if that's longer. At most 10 buyers negotiate at once; the rest wait their turn. Nothing is reserved for a quiet buyer, but they hold one of those 10 slots and count as competition, which slows the price drop.
 
@@ -1056,13 +1110,13 @@ Every DM the bot sends comes from `buyer_text.go`, with the built-in lines in `i
 | The QR | captioned with the mess and meal, e.g. `kadamba lunch` |
 | Sold to someone else | `sold sorry` |
 
-The payment prompt names WhatsApp Pay and rules out GPay and UPI because a payment to the number never reaches the bot. It doesn't give a deadline; the two minutes still apply.
+The payment prompt names WhatsApp Pay and rules out GPay and UPI because a payment to the number never reaches the bot. It doesn't give a deadline; the five minutes still apply.
 
 #### Bot wording
 
-Each user can rewrite any of these lines on the MESSAGES tab of `settings.html`. The tab lists every message the bot sends, grouped by when it goes out. For each one you can edit the variants, add or delete them, and split a variant into up to four messages sent back to back. A preview shows it filled in with sample values. "Reset to default" goes back to the built-in lines. "Use my wording" switches between your lines and the built-in ones without losing your edits.
+Each user can rewrite any of these lines under Advanced on `settings.html`. It lists every message the bot sends, grouped by when it goes out. For each one you can edit the variants, add or delete them, and split a variant into up to four messages sent back to back. A preview shows it filled in with sample values. "Reset to default" goes back to the built-in lines. "Use my wording" switches between your lines and the built-in ones without losing your edits.
 
-Templates fill in variables in braces. The **?** button on the tab lists them with examples:
+Templates fill in variables in braces. Tap a variable chip above the editor to put it where the caret is; each chip shows a sample value. The `[ ]` chip wraps the picked text as optional. The variables:
 
 | Variable | Example | What it is |
 | --- | --- | --- |
@@ -1077,7 +1131,7 @@ Templates fill in variables in braces. The **?** button on the tab lists them wi
 | `{ends}` | `2:30` | When the sale stops |
 | `{left}` | `25 min` | Time left until then |
 | `{was}` | `40` | The price before this one, in the counter, quiet drop and lowest messages |
-| `{wait}` | `2 min` | The payment window, in the "someone's paying" and outbid messages |
+| `{wait}` | `5 min` | The payment window, in the "someone's paying" and outbid messages |
 
 Square brackets mark an optional bit, dropped when a variable inside it is empty: `its {price}[, for {day}]` sends `its 35` for today's meal and `its 35, for tmrw` otherwise.
 
@@ -1090,4 +1144,32 @@ When something needs you, Auction House and My Sales show a "needs you" banner u
 
 Done hides an issue for you until it changes. It doesn't send a refund or retry a delivery. Resolutions are saved per user in the account database. Disconnects and failed posts have no Done button; they clear once WhatsApp reconnects or the post goes through.
 
-Alert me turns on browser alerts after the browser asks for permission. Each issue alerts once per browser, and nothing fires for issues already listed when you turned alerts on. Alerts only work while a dashboard tab is open, and the list refreshes every 15 seconds. They aren't push notifications while the app is closed.
+The list refreshes every 15 seconds. The tab title shows how many issues are open, the favicon gets a red dot, and an installed app shows the count on its icon. Alert me links to the Notifications card on the settings page. It shows until this browser gets push alerts.
+
+#### Push alerts
+
+The Notifications card on the settings page controls alert channels for your account. You can turn Web Push on or off for the browser you are using, send a test push, toggle WhatsApp messages to yourself, pick which attention kinds alert, and set quiet hours. Web Push reaches the device even when no dashboard tab is open, including when WhatsApp disconnects.
+
+The `[push]` keys in `config.toml` are optional. Leave `vapid_public` and `vapid_private` empty and messwa generates a VAPID key pair once and stores it in the database. Set `[push] subject` to a real `mailto:` address or `https://` URL, since push services such as Apple's reject placeholder or localhost subjects.
+
+Serve the dashboard over HTTPS (or `localhost`) for Web Push and app install to work. On iOS, add the dashboard to the Home Screen from Safari first, then open it from the Home Screen to turn push on.
+
+### Sale conversation review
+
+Open a sale or buyer and expand **Know more about the sale** for the buyer,
+price, recorded buyer counts and retained conversation. Contacted counts describe
+recorded bot interactions; they do not estimate group readership. Declined counts
+cover buyers marked as passed; skipped and timed-out buyers are listed separately.
+
+New sale messages are recorded passively while the meal's sale window is open.
+This does not change payment acceptance, replies, or sale decisions. Incoming
+images and WhatsApp payment payloads carry **Checking needed** because neither
+establishes bank settlement. Unreadable payment amounts show "Amount unavailable";
+the agreed sale price is labelled separately. Images appear inline; other retained attachments can
+be downloaded. Media retention is limited to 10 MiB per attachment and depends on
+WhatsApp download availability. Missing media is shown as unavailable. Earlier
+conversations cannot be recovered from the event log. Conversation data and
+attachments use the existing seller-account access boundary and are kept in the
+account database. Backups of that database therefore contain private sale chats.
+
+Buy posts naming a price X are offered at most X + 10, capped at the current sale maximum. If X + 10 is below the minimum, the bot skips that poster. Posts without a price use the maximum.

@@ -2,8 +2,6 @@
 
 // The account page: your mess API key, MCP tokens and password.
 
-$('logo').append(svgEl(icon('paper')));
-$('navIcon').append(svgEl(icon('prev')));
 $('keyIcon').append(svgEl(icon('ingot')));
 $('tokIcon').append(svgEl(icon('coin')));
 $('pwIcon').append(svgEl(icon('check')));
@@ -159,9 +157,7 @@ $('pwForm').addEventListener('submit', async (e) => {
   } catch (x) { showErr('pwErr', x); }
 });
 
-$('logout').addEventListener('click', async () => {
-  try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
-});
+$('logout').addEventListener('click', signOut);
 
 paintMe().then(() => Promise.all([loadTokens(), loadSignups()])).catch(() => {});
 

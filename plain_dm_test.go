@@ -23,7 +23,13 @@ func TestOfferTopicAsksAbout(t *testing.T) {
 	kadambaLunch := newOfferTopic(config.Default(), "kadamba", "lunch", "")
 	for text, want := range map[string]bool{
 		"price?":                         true,
+		"Avl?":                           true,
+		"Hw mch?":                        true,
+		"Hwmuch":                         true,
 		"How much?":                      true,
+		"What amount do I owe you?":      false,
+		"dont need":                      false,
+		"donot need":                     false,
 		"kitne ka hai":                   true,
 		"is the kadamba lunch available": true,
 		"kadamb?":                        true,
@@ -273,8 +279,8 @@ func TestSellTaskAcceptsPlainDMs(t *testing.T) {
 				t.Fatalf("QR sent without a matching payment from the buyer: %+v", msg)
 			}
 		}
-		// A's two minutes run out; B gets the same prompt and pays.
-		time.Sleep(2 * time.Minute)
+		// A's turn runs out; B gets the same prompt and pays.
+		time.Sleep(payTurn + payGrace)
 		synctest.Wait()
 		if got := sentTo(f.conn.messages(), buyerB); len(got) != 3 || got[0].text != "ok 1" {
 			t.Fatalf("B's turn didn't start: %+v", got)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,7 @@ import (
 
 	"messwa/internal/config"
 	"messwa/internal/meals"
+	"messwa/internal/payshot"
 	"messwa/internal/portal"
 	"messwa/internal/store"
 	"messwa/internal/wa"
@@ -41,7 +44,29 @@ type saleConn interface {
 	// SavedContact reports whether any of jids, under its number or its
 	// LID, is in your address book.
 	SavedContact(ctx context.Context, jids ...types.JID) bool
+	// Download fetches and decrypts a buyer's media, such as a payment
+	// screenshot.
+	Download(ctx context.Context, msg whatsmeow.DownloadableMessage) ([]byte, error)
 }
+
+// receiptReader reads a payment screenshot; payshot.Reader is the real one.
+type receiptReader interface {
+	Read(ctx context.Context, img []byte, mime string) (payshot.Receipt, string, error)
+}
+
+// screenshotReader is the reader sales use for payment screenshots, or nil
+// without GEMINI_API_KEY, which takes any image as payment as before.
+// Tests replace it.
+var screenshotReader = sync.OnceValue(func() receiptReader {
+	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
+		return &payshot.Reader{Key: key}
+	}
+	return nil
+})
+
+// screenshotTimeout bounds downloading and reading one screenshot. The
+// reader tries a few models, each for up to 20s.
+const screenshotTimeout = 75 * time.Second
 
 // waConn adapts a whatsmeow client to saleConn.
 type waConn struct{ *whatsmeow.Client }
@@ -67,6 +92,13 @@ type sendFunc func(ctx context.Context, to types.JID, msg *waE2E.Message, extra 
 type mealPortal interface {
 	RequireRegistration(ctx context.Context, date, meal string) (portal.Registration, error)
 	QRForMeal(ctx context.Context, date, meal, accountHash string) (portal.CurrentQR, error)
+}
+
+// extraSalePortal is implemented by portal clients that verify and fetch QR
+// codes for separately sold extra registrations (such as dinner eggs).
+type extraSalePortal interface {
+	RequireExtra(ctx context.Context, date, meal, extraName string, need int) (portal.ExtraRegistration, int, error)
+	QRForExtra(ctx context.Context, date, meal, extraName string, need int, accountHash string) (portal.CurrentQR, int, error)
 }
 
 var errBuyerPassed = errors.New("buyer passed on the meal")
@@ -95,7 +127,9 @@ type sale struct {
 	muted func(context.Context, types.JID) bool
 
 	date, meal string
-	end        time.Time
+	// extra is non-empty when selling a registered extra separately (e.g. "Egg").
+	extra string
+	end   time.Time
 	// cfg is the account's config, for its wording; nil says the built-in
 	// lines. joined is everyone who replied, for their names, and extras
 	// lists the meal's extras. Both may be nil.
@@ -110,13 +144,31 @@ type sale struct {
 	portal      mealPortal
 	accountHash string
 	portalMess  string
+	// extraCapacity checks capacity before a buyer's turn (counting other
+	// armed reservations); armGuard runs that check and the store arm write
+	// atomically under extrasMu; claimGuard runs the post-payment sold-only
+	// capacity check and payment claim atomically under extrasMu so two
+	// simultaneous payments on the last egg allocate strictly to one buyer.
+	extraCapacity func(ctx context.Context) error
+	armGuard      func(ctx context.Context, arm func() (time.Time, error)) (time.Time, error)
+	claimGuard    func(ctx context.Context, claim func() (bool, error)) (bool, error)
+	// refund records a payment claimGuard turned down, so the owner knows
+	// to send it back. Unset outside sell tasks.
+	refund func(ctx context.Context, buyer types.JID, amount, reason string)
 	// Without a portal, this image is sent. testImage marks the embedded
 	// placeholder, so the payment prompt says it's a test.
 	image     []byte
 	testImage bool
 
-	diagnostics      bool
+	diagnostics bool
+	// assumeUnreadable counts a payment screenshot the reader can't read
+	// as the agreed price. See [sell] accept_unreadable_payments.
 	assumeUnreadable bool
+	// assumeTruncated counts a WhatsApp Pay message whose amount stays
+	// unreadable after recovery as the agreed price: on with [sell]
+	// accept_unreadable_payments, and always on autopilot. The sale is
+	// marked store.PaidUnreadable so Home asks you to check your UPI app.
+	assumeTruncated bool
 	// acceptImages counts an image from the buyer whose turn it is as
 	// their payment, once they have the payment prompt. Nothing about the
 	// image is checked. See [sell] accept_payment_images.
@@ -124,7 +176,13 @@ type sale struct {
 	// upi is the UPI ID buyers pay when acceptImages is on: the pay
 	// message comes with a UPI QR for the price (see payUPI). Empty sends
 	// none. payQRAmounts remembers each buyer's QR amount for a resend.
-	upi          string
+	upi string
+	// reader, when set, reads each screenshot: only a finished payment to
+	// you counts, and the meal QR waits until the screenshots add up to
+	// the price. payeeName is the banking name it checks; empty checks
+	// only the amount. See payshot.PaidTo.
+	reader       receiptReader
+	payeeName    string
 	payQRMu      sync.Mutex
 	payQRAmounts map[types.JID]string
 
@@ -190,9 +248,26 @@ func findSlot(cfg *config.Config, date, meal string) (meals.Slot, error) {
 	return meals.Slot{}, errors.New("meal must name a configured meal")
 }
 
-// usePortal checks the meal's registration and binds the sale to the
-// portal account, not the QR token that rotates daily.
+// usePortal checks the meal's (or extra's) registration and binds the sale to
+// the portal account, not the QR token that rotates daily.
 func (s *sale) usePortal(ctx context.Context, p mealPortal, vegOnly func(string) bool) error {
+	if s.extra != "" {
+		ep, ok := p.(extraSalePortal)
+		if !ok {
+			return errors.New("portal does not support extra registrations")
+		}
+		current, _, err := ep.QRForExtra(ctx, s.date, baseMeal(s.meal), s.extra, 1, s.accountHash)
+		if err != nil {
+			return err
+		}
+		s.portal = p
+		s.accountHash = current.AccountHash
+		s.portalMess = current.Registration.Mess
+		s.mess, _ = current.Registration.MessDiet()
+		s.diet = ""
+		s.imageHash = "portal:" + s.accountHash
+		return nil
+	}
 	current, err := p.QRForMeal(ctx, s.date, s.meal, s.accountHash)
 	if err != nil {
 		return err
@@ -214,6 +289,17 @@ func (s *sale) checkRegistration(ctx context.Context) error {
 	if s.portal == nil {
 		return nil
 	}
+	if s.extra != "" {
+		if s.extraCapacity != nil {
+			return s.extraCapacity(ctx)
+		}
+		ep, ok := s.portal.(extraSalePortal)
+		if !ok {
+			return errors.New("portal does not support extra registrations")
+		}
+		_, _, err := ep.RequireExtra(ctx, s.date, baseMeal(s.meal), s.extra, 1)
+		return err
+	}
 	reg, err := s.portal.RequireRegistration(ctx, s.date, s.meal)
 	if err != nil {
 		return err
@@ -225,7 +311,7 @@ func (s *sale) checkRegistration(ctx context.Context) error {
 }
 
 func (s *sale) reservation(peer types.JID, amount string) store.Delivery {
-	return store.Delivery{Date: s.date, Meal: s.meal, Peer: peer.String(), Amount: amount, ImageHash: s.imageHash, ArmedAt: time.Now(), Mess: s.mess, Diet: s.diet}
+	return store.Delivery{Date: s.date, Meal: s.meal, Peer: peer.String(), Amount: amount, ImageHash: s.imageHash, ArmedAt: time.Now(), Mess: s.mess, Diet: s.diet, Extra: s.extra}
 }
 
 // qrPreparationError means no WhatsApp message was attempted. Fetching the
@@ -269,14 +355,26 @@ func (s *sale) sendQR(ctx context.Context, recipient types.JID, id string, d sto
 func (s *sale) prepareQR(ctx context.Context, d store.Delivery, queued bool) (*waE2E.Message, error) {
 	data := s.image
 	if s.portal != nil {
-		current, err := s.portal.QRForMeal(ctx, d.Date, d.Meal, s.accountHash)
-		if err != nil {
-			return nil, &qrPreparationError{fmt.Errorf("fetch current meal QR: %w", err)}
+		if s.extra != "" {
+			ep, ok := s.portal.(extraSalePortal)
+			if !ok {
+				return nil, errors.New("portal does not support extra registrations")
+			}
+			current, _, err := ep.QRForExtra(ctx, d.Date, baseMeal(d.Meal), s.extra, 1, s.accountHash)
+			if err != nil {
+				return nil, &qrPreparationError{fmt.Errorf("fetch current extra QR: %w", err)}
+			}
+			data = current.PNG
+		} else {
+			current, err := s.portal.QRForMeal(ctx, d.Date, d.Meal, s.accountHash)
+			if err != nil {
+				return nil, &qrPreparationError{fmt.Errorf("fetch current meal QR: %w", err)}
+			}
+			if queued && current.Registration.Mess != s.portalMess {
+				return nil, errors.New("portal registration changed during the sale")
+			}
+			data = current.PNG
 		}
-		if queued && current.Registration.Mess != s.portalMess {
-			return nil, errors.New("portal registration changed during the sale")
-		}
-		data = current.PNG
 	}
 	data, mime, width, height, err := deliveryImageBytes(data)
 	if err != nil {
@@ -286,8 +384,12 @@ func (s *sale) prepareQR(ctx context.Context, d store.Delivery, queued bool) (*w
 	if err != nil {
 		return nil, &qrPreparationError{fmt.Errorf("upload QR media: %w", err)}
 	}
+	extra := d.Extra
+	if extra == "" {
+		extra = s.extra
+	}
 	return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
-		Caption: proto.String(qrCaption(d.Mess, baseMeal(d.Meal))), Mimetype: proto.String(mime), Width: proto.Uint32(uint32(width)), Height: proto.Uint32(uint32(height)),
+		Caption: proto.String(qrCaptionFor(d.Mess, baseMeal(d.Meal), extra)), Mimetype: proto.String(mime), Width: proto.Uint32(uint32(width)), Height: proto.Uint32(uint32(height)),
 		URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey, FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: &up.FileLength,
 	}}, nil
 }
@@ -312,6 +414,15 @@ type turn struct {
 	// payUntil limits the turn for a queued buyer, who may also reply "not
 	// interested". Zero waits until the meal ends.
 	payUntil time.Time
+	// since, when set, opens the payment window at an earlier prompt. A
+	// buyer whose turn ran out before their screenshot arrived gets a new
+	// turn in which that screenshot still counts.
+	since time.Time
+	// replay returns messages the buyer sent before this turn started
+	// listening. The turn judges them as if they had just come in. It runs
+	// after the handler is registered, so nothing falls between the two;
+	// a message seen both ways is judged once.
+	replay func() []*events.Message
 	// amounts are more prices the buyer may pay besides d.Amount, all at or
 	// above the floor. reprice changes the reservation to the one they paid
 	// before it is claimed, so the ledger records it.
@@ -334,15 +445,26 @@ type turn struct {
 func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, t turn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	armedAt, err := t.arm(ctx, d)
+	var armedAt time.Time
+	var err error
+	if s.armGuard != nil && (len(t.prompt) > 0 || !t.since.IsZero()) {
+		armedAt, err = s.armGuard(ctx, func() (time.Time, error) { return t.arm(ctx, d) })
+	} else {
+		armedAt, err = t.arm(ctx, d)
+	}
 	if err != nil {
 		return err
 	}
 	// WhatsApp event timestamps have second precision. Start at the next second
 	// so messages from just before the first arming cannot qualify.
 	armedAt = armedAt.Add(time.Second)
+	if !t.since.IsZero() && t.since.Before(armedAt) {
+		armedAt = t.since
+	}
 	queued := !t.payUntil.IsZero()
-	payUntil := t.payUntil
+	// payUntil is when the turn ends: the deadline the buyer was given plus
+	// payGrace, but never past the meal's end.
+	payUntil := t.payUntil.Add(payGrace)
 	var deadline <-chan time.Time
 	if queued {
 		if s.end.Before(payUntil) {
@@ -363,6 +485,19 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	prompted := len(t.prompt) == 0
 	nudged := false
 	requestedPayments := map[string]context.CancelFunc{}
+	// With a reader, screenshots add up: paidPaise is what they showed so
+	// far, refs the payments already counted (by UTR, the app's ID, or the
+	// image's hash), reading the screenshots still being read and unclear
+	// how many times the buyer heard that an image wasn't a payment.
+	var paidPaise int64
+	refs, reading := map[string]bool{}, map[string]bool{}
+	// shotsReading counts screenshots still being read. While any is, the
+	// buyer may have paid part, so later messages still count.
+	shotsReading := 0
+	unclear := 0
+	// dropLater remembers a drop that came while a payment was being
+	// handled: it ends the turn once that payment turns out not to count.
+	dropLater := false
 	// finish runs with mu held. The delivery itself runs in a goroutine so
 	// the event handler doesn't hold up the rest of run's ingest.
 	finish := func(e *events.Message, amountMissing bool, paidAmount string, image bool) {
@@ -377,10 +512,18 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 		}
 		id := s.conn.GenerateMessageID()
 		paid := store.Payment{ID: e.Info.ID, At: e.Info.Timestamp, BuyerName: e.Info.PushName}
+		if amountMissing && !image {
+			paid.Kind = store.PaidUnreadable
+		}
 		if image {
 			paid.Kind = store.PaidByImage
-			s.log.Warn("buyer sent an image after the payment prompt; assuming it shows a payment, which is NOT verified. Check your UPI app",
-				"date", d.Date, "meal", d.Meal, "amount_assumed", d.Amount, "image_id", e.Info.ID)
+			if paidPaise > 0 {
+				s.log.Info("payment screenshots add up to the price; the bank hasn't confirmed it. Check your UPI app",
+					"date", d.Date, "meal", d.Meal, "amount", d.Amount, "screenshots_paise", paidPaise, "image_id", e.Info.ID)
+			} else {
+				s.log.Warn("buyer sent an image after the payment prompt; assuming it shows a payment, which is NOT verified. Check your UPI app",
+					"date", d.Date, "meal", d.Meal, "amount_assumed", d.Amount, "image_id", e.Info.ID)
+			}
 		}
 		go func() {
 			// Once a payment is claimed, cancelling the task or the meal
@@ -400,13 +543,106 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 				}
 			}
 			s.log.Info("payment assumed; sending meal image", "date", d.Date, "meal", d.Meal, "amount", d.Amount, "paid_by", paidBy(paid.Kind))
-			err := deliverOnce(sendCtx, s.st, d, paid, id, func() error { return s.sendQR(sendCtx, e.Info.Chat, id, d, queued) })
+			err := deliverOnceGuarded(sendCtx, s.st, d, paid, id, s.claimGuard, func() error { return s.sendQR(sendCtx, e.Info.Chat, id, d, queued) })
 			if err == nil {
 				s.log.Info("meal image sent", "date", d.Date, "meal", d.Meal, "message_id", id)
 				s.note(buyer, store.EventQRSent, paise(d.Amount), "")
 			}
+			var refused *refusedPaymentError
+			if errors.As(err, &refused) && s.refund != nil {
+				if paid.Kind == store.PaidUnreadable {
+					// d.Amount is only a guess at what they sent.
+					s.refund(sendCtx, buyer, store.RefundUnknown, fmt.Sprintf("sent a WhatsApp Pay payment with no readable amount but the sale could not be honoured (%v); check your UPI app and refund what they sent", refused.err))
+				} else {
+					s.refund(sendCtx, buyer, d.Amount, fmt.Sprintf("paid INR %s but could not honour the sale (%v); refund them", d.Amount, refused.err))
+				}
+			}
 			done <- err
 		}()
+	}
+	// sayUnclear tells the buyer an image isn't a payment, at most twice a
+	// turn. mu must be held.
+	sayUnclear := func() {
+		if unclear < 2 {
+			unclear++
+			go s.sayOnce(ctx, buyer, nil, "pay_unclear", s.lines(buyer).payUnclear())
+		}
+	}
+	// readShot reads a screenshot and acts on it: the meal QR once the
+	// screenshots cover the price, "send the rest" when they fall short,
+	// and nothing for an image that isn't a finished payment to you. It
+	// runs outside the event handler and counts as pending, so the turn
+	// waits for it.
+	readShot := func(e *events.Message) {
+		readCtx, stop := context.WithTimeout(ctx, screenshotTimeout)
+		defer stop()
+		img := e.Message.GetImageMessage()
+		rc, model, err := s.readScreenshot(readCtx, img)
+		mu.Lock()
+		defer mu.Unlock()
+		pending--
+		shotsReading--
+		select {
+		case recoveryDone <- struct{}{}:
+		default:
+		}
+		if attempted || ctx.Err() != nil {
+			return
+		}
+		switch {
+		case err != nil:
+			s.note(buyer, store.EventPayUnreadable, 0, "")
+			if s.assumeUnreadable {
+				s.log.Warn("could not read the payment screenshot; accept_unreadable_payments is on, so assuming it shows the agreed price",
+					"date", d.Date, "meal", d.Meal, "image_id", e.Info.ID, "err", err)
+				finish(e, true, "", true)
+				return
+			}
+			s.log.Warn("could not read the payment screenshot; not sending the meal image. Check the buyer's chat and your UPI app",
+				"date", d.Date, "meal", d.Meal, "image_id", e.Info.ID, "err", err)
+			return
+		case !rc.IsReceipt || rc.Status != "success" || rc.AmountPaise <= 0:
+			s.log.Info("image is not a finished payment", "image_id", e.Info.ID, "receipt", rc.IsReceipt, "status", rc.Status, "amount", rc.Amount, "model", model)
+			s.note(buyer, store.EventImage, 0, "")
+			sayUnclear()
+			return
+		case rc.PaidBefore(armedAt.In(s.loc)):
+			// An old receipt, such as one from an earlier sale.
+			s.log.Warn("payment screenshot is from before the buyer's turn", "image_id", e.Info.ID, "paid_date", rc.PaidDate)
+			s.note(buyer, store.EventPayMismatch, rc.AmountPaise, "screenshot dated "+rc.PaidDate)
+			sayUnclear()
+			return
+		case !payshot.PaidTo(rc, s.upi, s.payeeName):
+			s.log.Warn("payment screenshot names someone else", "image_id", e.Info.ID, "payee", rc.PayeeName, "payee_upi", rc.PayeeUPI)
+			s.note(buyer, store.EventPayMismatch, rc.AmountPaise, "screenshot paid "+firstNonEmpty(rc.PayeeName, rc.PayeeUPI, "someone else"))
+			sayUnclear()
+			return
+		}
+		// One payment can come as different images: a crop, a retake, the
+		// same receipt forwarded. Any shared key means it was counted.
+		keys, check := receiptKeys(rc, img.GetFileSHA256())
+		seen := slices.ContainsFunc(check, func(k string) bool { return refs[k] })
+		// A duplicate still teaches its other keys, so a third view that
+		// shares only those is caught too.
+		for _, k := range keys {
+			refs[k] = true
+		}
+		if seen {
+			s.log.Info("payment screenshot already counted", "image_id", e.Info.ID)
+			return
+		}
+		paidPaise += rc.AmountPaise
+		s.log.Info("payment screenshot read", "image_id", e.Info.ID, "amount", rc.Amount, "total_paise", paidPaise, "model", model)
+		if amount, ok := coveredPrice(paidPaise, d.Amount, t.amounts); ok {
+			if amount == d.Amount {
+				amount = ""
+			}
+			finish(e, false, amount, true)
+			return
+		}
+		short := paise(d.Amount) - paidPaise
+		s.note(buyer, store.EventPayMismatch, paidPaise, fmt.Sprintf("screenshots show %s of %s", rupeeText(paidPaise), rupeeText(paise(d.Amount))))
+		go s.sayOnce(ctx, buyer, nil, "pay_short", s.lines(buyer).payShort(paiseAmount(paidPaise), paiseAmount(max(short, 0)), d.Amount))
 	}
 	matchesBuyer := func(info types.MessageInfo) bool {
 		if info.IsFromMe || info.IsGroup {
@@ -420,7 +656,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 		}
 		return false
 	}
-	handler := s.conn.AddEventHandler(func(evt any) {
+	onEvent := func(evt any) {
 		if s.diagnostics {
 			switch e := evt.(type) {
 			case *events.Connected:
@@ -445,7 +681,9 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			return
 		}
 		stopRecovery := requestedPayments[e.Info.ID]
-		if queued && (!e.Info.Timestamp.Before(payUntil) || (stopRecovery == nil && !time.Now().Before(payUntil))) {
+		// A buyer who paid part of the price may send the rest until the
+		// meal ends; imagePaymentRejection checks that bound.
+		if queued && paidPaise == 0 && shotsReading == 0 && (!e.Info.Timestamp.Before(payUntil) || (stopRecovery == nil && !time.Now().Before(payUntil))) {
 			return
 		}
 		if queued && pending == 0 && !e.Info.Timestamp.Before(armedAt) && buyerPassed(e.Message) {
@@ -462,7 +700,16 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 				s.log.Info("image did not count as payment", "image_id", e.Info.ID, "at", e.Info.Timestamp, "reason", reason.Error())
 				return
 			}
-			finish(e, false, "", true)
+			if s.reader == nil {
+				finish(e, false, "", true)
+				return
+			}
+			if !reading[e.Info.ID] {
+				reading[e.Info.ID] = true
+				pending++
+				shotsReading++
+				go readShot(e)
+			}
 			return
 		}
 		if !s.acceptImages && e.Message.GetImageMessage() != nil {
@@ -476,7 +723,18 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			}
 			return
 		}
-		paidAmount, reason := paymentMatch(e, append([]string{d.Amount}, t.amounts...), armedAt, s.end, time.Now())
+		accepted := append([]string{d.Amount}, t.amounts...)
+		// After screenshots that fell short, a WhatsApp Pay payment of the
+		// rest completes the price.
+		rest := ""
+		if paidPaise > 0 && paidPaise < paise(d.Amount) {
+			rest = paiseAmount(paise(d.Amount) - paidPaise)
+			accepted = append(accepted, rest)
+		}
+		paidAmount, reason := paymentMatch(e, accepted, armedAt, s.end, time.Now())
+		if reason == nil && paidAmount == rest {
+			paidAmount = ""
+		}
 		if !errors.Is(reason, errTruncatedPayment) && stopRecovery != nil {
 			stopRecovery()
 		}
@@ -527,7 +785,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 					if recoveryCtx.Err() != nil || attempted || !time.Now().Before(s.end) {
 						return
 					}
-					if s.assumeUnreadable {
+					if s.assumeTruncated {
 						finish(e, true, "", false)
 						return
 					}
@@ -546,8 +804,11 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			}
 			return
 		}
-		finish(e, false, paidAmount, false)
-	})
+		// Screenshots that counted toward the price keep the sale marked as
+		// paid by image, not bank-verified.
+		finish(e, false, paidAmount, paidPaise > 0)
+	}
+	handler := s.conn.AddEventHandler(onEvent)
 	defer s.conn.RemoveEventHandler(handler)
 	// yield gives the turn up early, unless a payment is already being
 	// handled.
@@ -572,6 +833,12 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			return errBuyerDropped
 		}
 	default:
+	}
+	if len(t.prompt) == 0 && t.prompting != nil {
+		// A late payer's turn: the prompt went out on their first turn.
+		if _, err := t.prompting(ctx); err != nil {
+			return err
+		}
 	}
 	if len(t.prompt) > 0 {
 		send := true
@@ -609,6 +876,11 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 	}
 	s.log.Info("armed meal delivery; only a new payment message from the selected buyer can trigger it, and payment is assumed, not bank-verified",
 		"date", d.Date, "meal", d.Meal, "amount", d.Amount, "ends", s.end.Format(time.RFC3339))
+	if t.replay != nil {
+		for _, e := range t.replay() {
+			onEvent(e)
+		}
+	}
 	// waitDelivery covers a delivery already under way when the turn would
 	// otherwise end: its outcome decides the turn.
 	waitDelivery := func(fallback error) error {
@@ -628,14 +900,26 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			if yield() {
 				return errBuyerDropped
 			}
+			dropLater = true
+			continue
+		case <-recoveryDone:
+			if dropLater && yield() {
+				return errBuyerDropped
+			}
 			continue
 		case <-deadline:
 		case <-ctx.Done():
 			return waitDelivery(ctx.Err())
 		}
 		for {
+			if dropLater && yield() {
+				return errBuyerDropped
+			}
 			mu.Lock()
-			expired := pending == 0 && !attempted
+			// A buyer who paid part of the price keeps the turn until they
+			// send the rest or the meal ends, so their money isn't lost to
+			// the next buyer.
+			expired := pending == 0 && !attempted && (paidPaise == 0 || !time.Now().Before(s.end))
 			if expired {
 				attempted = true
 			}
@@ -643,12 +927,22 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 			if expired {
 				return errBuyerTimedOut
 			}
+			// mealEnd wakes the loop when the meal ends, for a buyer who paid
+			// part of the price. Once it has ended there is nothing to wait
+			// for but pending reads.
+			var mealEnd <-chan time.Time
+			if left := time.Until(s.end); left > 0 {
+				mealEnd = time.After(left)
+			}
 			select {
 			case err := <-done:
 				return err
 			case <-ctx.Done():
 				return waitDelivery(ctx.Err())
 			case <-recoveryDone:
+			case <-mealEnd:
+			case <-t.drop:
+				dropLater = true
 			}
 		}
 	}
@@ -656,8 +950,11 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 
 // paidBy names a payment kind for the log.
 func paidBy(kind string) string {
-	if kind == store.PaidByImage {
+	switch kind {
+	case store.PaidByImage:
 		return "image (not verified)"
+	case store.PaidUnreadable:
+		return "WhatsApp Pay with no readable amount (not verified)"
 	}
 	return "WhatsApp Pay"
 }
@@ -681,6 +978,18 @@ type saleJournal interface {
 type quoteJournal interface {
 	accepts(buyer types.JID, agreed string) []string
 	reprice(ctx context.Context, d store.Delivery, amount string) (store.Delivery, error)
+}
+
+// lateJournal is a journal that can give the turn back to a buyer whose
+// turn ran out before their payment arrived.
+type lateJournal interface {
+	// lateTurn reports whether buyer is back for that reason, the prompt
+	// their payment window opens at, and the messages they sent while
+	// waiting for the turn.
+	lateTurn(buyer types.JID) (since time.Time, replay func() []*events.Message, ok bool)
+	// latePaidRefund records a refund for buyer if they said or showed
+	// they paid after their turn ran out and someone else got the meal.
+	latePaidRefund(ctx context.Context, buyer types.JID)
 }
 
 // dropJournal is a journal whose active turn holder can be dropped early,
@@ -767,8 +1076,14 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 				}
 				continue
 			}
-			if err := s.checkRegistration(ctx); err != nil {
-				return err
+			if s.armGuard == nil {
+				if err := s.checkRegistration(ctx); err != nil {
+					return err
+				}
+			} else if s.handoff != nil {
+				if err := s.checkRegistration(ctx); err != nil {
+					return err
+				}
 			}
 			if s.holding != nil {
 				s.holding(true)
@@ -808,6 +1123,16 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 			if qj, ok := j.(quoteJournal); ok {
 				t.amounts, t.reprice = qj.accepts(buyer, amount), qj.reprice
 			}
+			if lj, ok := j.(lateJournal); ok {
+				if since, replay, late := lj.lateTurn(buyer); late {
+					// They already have the prompt and the QR and say they
+					// paid: listen again from that first prompt instead of
+					// asking them to pay a second time.
+					s.log.Info("giving the turn back to a buyer who paid after it ran out", "buyer", buyer, "since", since.Format(time.RFC3339))
+					t.prompt, t.payQR = nil, false
+					t.since, t.replay = since, replay
+				}
+			}
 		}
 		if dj, ok := j.(dropJournal); ok {
 			t.drop = dj.watchDrop(buyer)
@@ -827,6 +1152,13 @@ func (s *sale) sellToQueue(ctx, notifyCtx context.Context, q *offerQueue, j sale
 			waiting := q.closeAndDrain()
 			if s.others != nil {
 				waiting = append(waiting, s.others()...)
+			}
+			if lj, ok := j.(lateJournal); ok {
+				// Before keep: a pool passes buyers it keeps to another
+				// meal, and a late payer owed a refund must stay here.
+				for _, b := range waiting {
+					lj.latePaidRefund(notifyCtx, b)
+				}
 			}
 			if s.keep != nil {
 				waiting = s.keep(notifyCtx, waiting)
@@ -932,7 +1264,7 @@ type lineJournal interface {
 
 // lines are the bot's lines for this meal, said to buyer.
 func (s *sale) lines(buyer types.JID) lines {
-	l := saleLines(s.cfg, s.mess, s.diet, s.meal, s.date, s.end, s.extras)
+	l := saleLinesFor(s.cfg, s.mess, s.diet, s.meal, s.extra, s.date, s.end, s.extras)
 	if s.joined != nil && !buyer.IsEmpty() {
 		l = l.forBuyer(s.joined.name(buyer))
 	}
@@ -967,3 +1299,68 @@ func (memoryJournal) prompting(context.Context, types.JID, string, time.Time) (b
 }
 func (memoryJournal) turnEnded(context.Context, types.JID, string) error   { return nil }
 func (memoryJournal) tellingSold(context.Context, types.JID) (bool, error) { return true, nil }
+
+// readScreenshot downloads a buyer's image and reads it as a payment
+// screenshot.
+func (s *sale) readScreenshot(ctx context.Context, img *waE2E.ImageMessage) (payshot.Receipt, string, error) {
+	data, err := s.conn.Download(ctx, img)
+	if err != nil {
+		return payshot.Receipt{}, "", fmt.Errorf("download: %w", err)
+	}
+	return s.reader.Read(ctx, data, img.GetMimetype())
+}
+
+// coveredPrice is the highest of the asked price and the other accepted
+// ones that paid paise covers.
+func coveredPrice(paid int64, asked string, others []string) (string, bool) {
+	best, bestPaise := "", int64(-1)
+	for _, a := range append([]string{asked}, others...) {
+		if p := paise(a); p > 0 && p <= paid && p > bestPaise {
+			best, bestPaise = a, p
+		}
+	}
+	return best, bestPaise > 0
+}
+
+// paiseAmount writes paise as an amount like "32.00".
+func paiseAmount(p int64) string { return fmt.Sprintf("%d.%02d", p/100, p%100) }
+
+// rupeeText writes paise for a dashboard note, like "₹32".
+func rupeeText(p int64) string { return "₹" + priceWords(paiseAmount(p)) }
+
+// receiptKeys identify the payment a screenshot shows: its UTR, the app's
+// transaction ID, the image file, and its amount with the time printed.
+// keys are the ones to remember, check the ones to look up.
+//
+// A UTR or transaction ID names one payment, so two receipts that both
+// show one are told apart by those, not by an amount and time two
+// payments can share. A bare receipt with neither, such as a crop, has
+// only its amount and time: it is looked up against every receipt's, and
+// it leaves a "bare" mark that a later receipt with IDs looks up too, so
+// a crop and its full receipt count once in either order. The mark stays
+// for the turn: a later view showing only some of the payment's IDs can't
+// be told from a separate payment at the same amount and minute, and
+// asking for the rest once too often beats sending the meal for less.
+func receiptKeys(rc payshot.Receipt, fileSHA256 []byte) (keys, check []string) {
+	if rc.UTR != "" {
+		keys = append(keys, "utr:"+rc.UTR)
+	}
+	if rc.TxnID != "" {
+		keys = append(keys, "txn:"+rc.TxnID)
+	}
+	if len(fileSHA256) > 0 {
+		keys = append(keys, fmt.Sprintf("file:%x", fileSHA256))
+	}
+	check = slices.Clip(keys)
+	if rc.PaidAt != "" {
+		when := fmt.Sprintf("%d@%s", rc.AmountPaise, strings.ToLower(strings.Join(strings.Fields(rc.PaidAt), " ")))
+		keys = append(keys, "at:"+when)
+		if rc.UTR == "" && rc.TxnID == "" {
+			keys = append(keys, "bare:"+when)
+			check = keys
+		} else {
+			check = append(check, "bare:"+when)
+		}
+	}
+	return keys, check
+}

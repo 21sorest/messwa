@@ -1,8 +1,12 @@
 package config
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -82,6 +86,52 @@ func TestHiddenMeal(t *testing.T) {
 	for meal, want := range map[string]bool{"snacks": true, "snacks#f1": true, "dinner": false, "": false} {
 		if got := c.HiddenMeal(meal); got != want {
 			t.Errorf("HiddenMeal(%q) = %v, want %v", meal, got, want)
+		}
+	}
+}
+
+func TestPushConfig(t *testing.T) {
+	c := Default()
+	if c.Push.Subject != DefaultPushSubject || c.Push.VAPIDPublic != "" || c.Push.VAPIDPrivate != "" {
+		t.Fatalf("unexpected default push config: %+v", c.Push)
+	}
+	load := func(body string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "c.toml")
+		os.WriteFile(p, []byte(body), 0o600)
+		return Load(p)
+	}
+
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubRaw := base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
+	privRaw := base64.RawURLEncoding.EncodeToString(priv.Bytes())
+	pubPadded := base64.URLEncoding.EncodeToString(priv.PublicKey().Bytes())
+	otherPub := base64.RawURLEncoding.EncodeToString(otherPriv.PublicKey().Bytes())
+
+	got, err := load("[push]\nvapid_public = \"" + pubPadded + "\"\nvapid_private = \"" + privRaw + "\"\nsubject = \"https://messwa.example.com\"\n")
+	if err != nil {
+		t.Fatalf("valid push config failed: %v", err)
+	}
+	if got.Push.VAPIDPublic != pubRaw || strings.Contains(got.Push.VAPIDPublic, "=") {
+		t.Errorf("public key not normalized to unpadded base64url: %q", got.Push.VAPIDPublic)
+	}
+
+	for name, body := range map[string]string{
+		"only public":   "[push]\nvapid_public = \"" + pubRaw + "\"\n",
+		"only private":  "[push]\nvapid_private = \"" + privRaw + "\"\n",
+		"mismatch pair": "[push]\nvapid_public = \"" + otherPub + "\"\nvapid_private = \"" + privRaw + "\"\n",
+		"bad scheme":    "[push]\nsubject = \"alerts@example.com\"\n",
+		"bad mailto":    "[push]\nsubject = \"mailto:notanemail\"\n",
+		"bad https":     "[push]\nsubject = \"https://\"\n",
+	} {
+		if _, err := load(body); err == nil {
+			t.Errorf("%s: accepted invalid push config", name)
 		}
 	}
 }

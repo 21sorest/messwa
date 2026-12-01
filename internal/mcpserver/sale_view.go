@@ -23,6 +23,8 @@ type SaleView struct {
 	Meal string `json:"meal"`
 	// BaseMeal is Meal without a slot suffix: "dinner" for "dinner#f1".
 	BaseMeal string `json:"base_meal"`
+	// Extra is non-empty when selling a registered extra separately (e.g. "Egg").
+	Extra string `json:"extra,omitempty"`
 	// Friend is set for a friend's meal: their name, or "" when none was
 	// given. ForFriend says it is one.
 	Friend    string `json:"friend,omitempty"`
@@ -94,12 +96,15 @@ type SaleBuyer struct {
 	PayUntil int64   `json:"pay_until,omitempty"`
 	// QuietUntil is when a haggling buyer times out if they stay quiet.
 	// See quietUntil.
-	QuietUntil int64       `json:"quiet_until,omitempty"`
-	BotMsgs    int         `json:"bot_msgs"`
-	Note       string      `json:"note,omitempty"`
-	Refund     float64     `json:"refund,omitempty"`
-	Muted      bool        `json:"muted,omitempty"` // the bot sends them nothing
-	Events     []SaleEvent `json:"events"`
+	QuietUntil int64   `json:"quiet_until,omitempty"`
+	BotMsgs    int     `json:"bot_msgs"`
+	Note       string  `json:"note,omitempty"`
+	Refund     float64 `json:"refund,omitempty"`
+	// RefundUnknown marks a refund owed for a payment whose amount
+	// WhatsApp didn't show; Refund is then 0.
+	RefundUnknown bool        `json:"refund_unknown,omitempty"`
+	Muted         bool        `json:"muted,omitempty"` // the bot sends them nothing
+	Events        []SaleEvent `json:"events"`
 }
 
 type SaleEvent struct {
@@ -167,7 +172,7 @@ func (s *Server) SaleViews(ctx context.Context) ([]SaleView, error) {
 }
 
 func (s *Server) saleView(ctx context.Context, t store.SellTask, now time.Time) (SaleView, error) {
-	v := SaleView{ID: t.ID, Date: t.Date, Meal: t.Meal, Mess: t.Mess, Diet: t.Diet, State: t.State, Autopilot: t.Autopilot, Detail: t.Detail, Handoff: t.Handoff,
+	v := SaleView{ID: t.ID, Date: t.Date, Meal: t.Meal, Extra: t.Extra, Mess: t.Mess, Diet: t.Diet, State: t.State, Autopilot: t.Autopilot, Detail: t.Detail, Handoff: t.Handoff,
 		Min: rupeesOf(t.MinPaise), Max: rupeesOf(t.MaxPaise), Started: unix(t.CreatedAt), Ends: unix(t.EndsAt), Ended: unix(t.EndedAt),
 		Posts: []SalePost{}, Buyers: []SaleBuyer{}, History: []SaleTry{}, Listings: []int64{}}
 	v.BaseMeal, _, _ = strings.Cut(t.Meal, "#")
@@ -218,7 +223,7 @@ func (s *Server) saleView(ctx context.Context, t store.SellTask, now time.Time) 
 		}
 		sb := SaleBuyer{Key: firstOf(p.Phone, b.Peer), Name: p.Name, Phone: p.Phone, Saved: p.Saved, State: b.State,
 			Joined: b.JoinedAt.Unix(), Offer: rupeesOf(b.LastOffer), Agreed: rupeesStr(b.Agreed), Asked: rupeesStr(b.Amount),
-			PayUntil: unix(b.PayUntil), BotMsgs: b.BotMsgs, Note: b.Note, Refund: rupeesStr(b.Refund), Muted: b.Muted, Events: []SaleEvent{}}
+			PayUntil: unix(b.PayUntil), BotMsgs: b.BotMsgs, Note: b.Note, Refund: rupeesStr(b.Refund), RefundUnknown: b.Refund == store.RefundUnknown, Muted: b.Muted, Events: []SaleEvent{}}
 		if b.BotMsgs > 0 {
 			sb.Ask = rupeesOf(b.Ask)
 		}

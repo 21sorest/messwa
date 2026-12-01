@@ -11,8 +11,8 @@ import (
 )
 
 // AccountHandler selects the private server after authenticating the session.
-func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *accounts.Accounts, lookup func(context.Context, int64) (*mcpserver.Server, error)) http.Handler {
-	fallback := Handler(cfg, root, hub, acc)
+func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *accounts.Accounts, lookup func(context.Context, int64) (*mcpserver.Server, error), readsScreenshots bool) http.Handler {
+	fallback := Handler(cfg, root, hub, acc, readsScreenshots)
 	usage := headers(requireRole(accounts.Admin, newUsage(cfg, root, acc, lookup)))
 	live := headers(requireRole(accounts.Admin, newLive(root, acc, lookup)))
 	liveStream := requireRole(accounts.Admin, liveEvents(hub, acc))
@@ -46,7 +46,7 @@ func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *a
 		mu.Lock()
 		h := handlers[u.ID]
 		if h == nil {
-			h = Handler(srv.Config(), srv, hub, acc)
+			h = Handler(srv.Config(), srv, hub, acc, readsScreenshots)
 			handlers[u.ID] = h
 		}
 		mu.Unlock()
@@ -57,7 +57,7 @@ func AccountHandler(cfg *config.Config, root *mcpserver.Server, hub *Hub, acc *a
 // perUserSetting reports whether setting k belongs to one user's WhatsApp
 // rather than to everyone. Members may only save these.
 func perUserSetting(k string) bool {
-	return strings.HasPrefix(k, "sell.") || k == "mcp.sell_tasks" || k == "sales.monthly_fee" || k == "dms.retention" || k == "hide_snacks"
+	return strings.HasPrefix(k, "sell.") || strings.HasPrefix(k, "alerts.") || k == "mcp.sell_tasks" || k == "sales.monthly_fee" || k == "dms.retention" || k == "hide_snacks"
 }
 
 func deviceRoutes(mux *http.ServeMux, srv *mcpserver.Server) {

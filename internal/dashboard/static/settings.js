@@ -1,216 +1,148 @@
 'use strict';
 
-// The settings page. Everyone gets the YOU tab, which is saved in this
-// browser apart from Hide snacks, and the OFFER, REPOST, BUYERS and MESSAGES tabs, which set how messwa
-// sells from their own WhatsApp. Admins also get MARKET and CALENDAR,
-// which change messwa for everyone. Edits collect in a draft until Save
-// sends them to /api/settings. A value that matches the default isn't
-// saved, so it keeps following config.toml.
+// The settings page: how messwa sells from this user's own WhatsApp. The
+// main settings read as one sentence whose blanks open pickers; the rest
+// sit under Advanced. Admins change the settings shared by everyone on
+// admin-settings.html. Edits collect in a draft until Save sends them to
+// /api/settings (see settings-kit.js).
 
-$('logo').append(svgEl(icon('paper')));
-$('navIcon').append(svgEl(icon('prev')));
-
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const clone = (v) => JSON.parse(JSON.stringify(v));
-const store = {
-  get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
+const SVG = 'http://www.w3.org/2000/svg';
+const svgNode = (tag, attrs) => {
+  const n = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
 };
 
-// ---------- help ----------
+bindToggles();
 
-// In a pane marked data-help, each row's description moves behind a small
-// ? right after its name and opens as a popover, styled like a chart's key.
-for (const small of document.querySelectorAll('[data-help] .row .lbl > small')) {
-  const row = small.closest('.row');
-  const name = row.querySelector('[aria-label]')?.getAttribute('aria-label') || 'this setting';
-  const pop = el('div', 'keypop');
-  pop.popover = 'auto';
-  pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', name);
-  pop.textContent = small.textContent;
-  // A pick's description follows the picked choice; see CHOICES.
-  if (small.dataset.sub) pop.dataset.sub = small.dataset.sub;
-  const b = el('button', 'keybtn qhelp', '?');
-  b.type = 'button';
-  b.setAttribute('aria-label', `What "${name}" does`);
+// ---------- pickers ----------
+
+// Each blank opens its picker under it. On a phone CSS turns the picker
+// into a sheet at the bottom, so place() leaves it alone there.
+// Each picker remembers the blank that opened it (pop.from), so closing
+// one picker while another opens can't mix them up.
+const narrow = () => matchMedia('(max-width: 560px)').matches;
+function place(pop) {
+  const blank = pop.from;
+  if (narrow() || !blank) { pop.style.left = pop.style.top = ''; return; }
+  const r = blank.getBoundingClientRect();
+  const w = pop.offsetWidth;
+  const h = pop.offsetHeight;
+  pop.style.left = `${Math.max(12, Math.min(innerWidth - w - 12, r.left + r.width / 2 - w / 2))}px`;
+  const below = r.bottom + 8;
+  const top = below + h <= innerHeight - 12 ? below : r.top - h - 8;
+  pop.style.top = `${Math.max(12, Math.min(innerHeight - h - 12, top))}px`;
+}
+// The control a picker focuses when it opens: the picked choice, else
+// the first control that is showing.
+function firstControl(pop, blank) {
+  if (blank.id === 'bTrust') return $('trustR');
+  return pop.querySelector('[aria-checked="true"]')
+    || [...pop.querySelectorAll('[role=slider], input, button')].find((x) => x.getClientRects().length);
+}
+const sizes = new ResizeObserver((es) => { for (const e of es) if (e.target.matches(':popover-open')) place(e.target); });
+for (const b of document.querySelectorAll('.blank[data-pick]')) {
+  const pop = $(`pop-${b.dataset.pick}`);
+  b.setAttribute('aria-haspopup', 'dialog');
   b.setAttribute('aria-expanded', 'false');
-  b.popoverTargetElement = pop;
-  pop.addEventListener('toggle', (e) => {
-    const open = e.newState === 'open';
-    b.setAttribute('aria-expanded', String(open));
-    if (open) placeKey(b, pop);
+  // A click on the blank of the open picker closes it: light dismiss
+  // already did on pointerdown, so remember that and don't reopen.
+  let wasOpen = false;
+  b.addEventListener('pointerdown', () => { wasOpen = pop.matches(':popover-open') && pop.from === b; });
+  b.addEventListener('pointercancel', () => { wasOpen = false; });
+  b.addEventListener('click', (e) => {
+    // A key press has no pointerdown, and the picker is still open then.
+    const open = e.detail > 0 ? wasOpen : pop.matches(':popover-open') && pop.from === b;
+    wasOpen = false;
+    if (open) { if (pop.matches(':popover-open')) pop.hidePopover(); return; }
+    // Two blanks share the payment picker; the browser can merge its
+    // close and reopen into one toggle, so let the other blank go here.
+    if (pop.from && pop.from !== b) pop.from.setAttribute('aria-expanded', 'false');
+    pop.from = b;
+    pop.setAttribute('aria-label', b.getAttribute('aria-label') || pop.querySelector('.pop-h')?.firstChild?.textContent || b.textContent);
+    pop.showPopover();
+    place(pop);
+    b.setAttribute('aria-expanded', 'true');
+    firstControl(pop, b)?.focus({ preventScroll: true });
   });
-  const tag = small.parentElement.querySelector(':scope > .tag');
-  if (tag) tag.before(b); else small.before(b);
-  const text = b.previousSibling;
-  if (text?.nodeType === Node.TEXT_NODE) text.textContent = text.textContent.trimEnd();
-  small.remove();
-  row.append(pop);
+}
+for (const pop of document.querySelectorAll('.pop')) {
+  pop.setAttribute('role', 'dialog');
+  sizes.observe(pop);
+  pop.addEventListener('toggle', (e) => {
+    if (e.newState === 'open' || !pop.from) return;
+    const b = pop.from;
+    pop.from = null;
+    b.setAttribute('aria-expanded', 'false');
+    // Give focus back only when it was in the picker; a click elsewhere
+    // keeps the focus it moved to.
+    const a = document.activeElement;
+    if (!a || a === document.body || pop.contains(a)) b.focus({ preventScroll: true });
+  });
+}
+const replace = () => { const p = document.querySelector('.pop:popover-open'); if (p) place(p); };
+addEventListener('resize', replace);
+addEventListener('scroll', replace, { passive: true });
+
+// fillBlank sets a blank's words and marks it changed since the last save.
+function fillBlank(id, text, keys) {
+  const b = $(id);
+  b.textContent = text;
+  b.classList.toggle('dirty', keys.some((k) => !same(draft[k], D.values[k])));
 }
 
-// ---------- tabs ----------
-
-function showPane(id) {
-  for (const t of document.querySelectorAll('.set-tab')) {
-    t.classList.toggle('on', t.dataset.pane === id);
-    // On a phone the tabs are one row that scrolls sideways.
-    if (t.dataset.pane === id && t.offsetParent) t.parentElement.scrollLeft = t.offsetLeft - 16;
-  }
-  for (const p of document.querySelectorAll('.pane')) p.classList.toggle('on', p.id === id);
-  store.set('mah-settings-tab', id);
-}
-for (const t of document.querySelectorAll('.set-tab')) t.addEventListener('click', () => showPane(t.dataset.pane));
-
-// opt builds one choice in a radio group.
-function opt(icon, label, sub, onPick) {
-  const b = el('button', 'opt');
-  b.type = 'button';
-  b.setAttribute('role', 'radio');
-  if (icon) {
-    const ic = el('span', 'ic');
-    if (icon.startsWith('<svg')) ic.append(svgEl(icon)); else ic.textContent = icon;
-    b.append(ic);
-  }
-  b.append(el('b', '', label));
-  if (sub) b.append(el('span', '', sub));
-  b.addEventListener('click', onPick);
-  return b;
-}
-
-// ---------- you: this browser ----------
-
-// The board keeps its view and the messaging app under "mah".
-function messagingApp() { return (store.get('mah') || {}).via === 'beeper' ? 'beeper' : 'whatsapp'; }
-function paintVia() {
-  const via = messagingApp();
-  for (const b of $('via').children) b.setAttribute('aria-checked', String(b.dataset.v === via));
-  $('viaNote').hidden = !(via === 'beeper' && matchMedia('(hover: none) and (pointer: coarse)').matches);
-}
-for (const [v, label, ic] of [['whatsapp', 'WhatsApp', waIcon], ['beeper', 'Beeper', beeperIcon]]) {
-  const b = opt(ic, label, '', () => { store.set('mah', Object.assign(store.get('mah') || {}, { via: v })); paintVia(); });
-  b.dataset.v = v;
-  $('via').append(b);
-}
-paintVia();
-
-async function paintTiles(m) {
-  const key = $('keyState');
-  key.textContent = m.mess_key_set ? 'Saved' : 'Not set';
-  key.className = m.mess_key_set ? 'okc' : 'red';
-  try {
-    const r = await fetch('api/mcp-tokens', { cache: 'no-store' });
-    if (r.ok) $('tokState').textContent = String((await r.json() || []).filter((t) => !t.revoked).length);
-  } catch { /* the tile keeps its placeholder */ }
-}
-
-// ---------- admin settings ----------
-
-let D = null;   // last /api/settings
-let draft = {}; // D.values with this page's edits
-const painters = [];
-const paint = (fn) => { painters.push(fn); return fn; };
-
-function set(key, v) {
-  draft[key] = v;
-  repaint();
-}
-// Members get only their selling settings, so painters for the admin tabs
-// find their keys missing and throw. Each runs on its own, so one hidden
-// tab can't stop the rest.
-let isAdmin = false;
-function repaint() {
-  for (const p of painters) {
-    try { p(); } catch (e) { if (isAdmin) console.error(e); }
-  }
-  paintSave();
-}
-
-const changedKeys = () => (D ? Object.keys(D.values).filter((k) => !same(draft[k], D.values[k])) : []);
-
-function paintSave() {
-  const n = changedKeys().length;
-  $('save').classList.toggle('clean', !n);
-  $('saveTxt').replaceChildren(...(n ? [el('b', '', String(n)), ` unsaved change${n > 1 ? 's' : ''}`] : ['All saved']));
-  $('undo').disabled = $('saveBtn').disabled = !n;
-}
-
-function showErr(e) {
-  $('err').textContent = e ? e.message || String(e) : '';
-  $('err').hidden = !e;
-}
-
-$('undo').addEventListener('click', () => { draft = clone(D.values); showErr(); repaint(); });
-$('saveBtn').addEventListener('click', async () => {
-  const bad = badSlots();
-  if (bad.length) { showErr(new Error(`Fix the messages marked in red first: ${bad.join(', ')}`)); return; }
-  // Only values that differ from config.toml are saved.
-  const values = {};
-  for (const k of Object.keys(D.values)) if (!same(draft[k], D.defaults[k])) values[k] = draft[k];
-  $('saveBtn').disabled = true;
-  try {
-    D = await send('PUT', 'api/settings', { values });
-    draft = clone(D.values);
-    showErr();
-  } catch (e) {
-    showErr(e);
-  }
-  repaint();
-});
-addEventListener('beforeunload', (e) => { if (changedKeys().length) e.preventDefault(); });
-
-// Toggles and pick-one groups bound straight to a key.
-for (const b of document.querySelectorAll('.tg[data-key]')) {
-  b.setAttribute('role', 'switch');
-  b.addEventListener('click', () => set(b.dataset.key, !draft[b.dataset.key]));
-  paint(() => b.setAttribute('aria-checked', String(!!draft[b.dataset.key])));
-}
-
-// Each choice is [value, label, what it does]. The row's description
-// shows what the picked one does.
-const CHOICES = {
-  'sell.buyers': [['anyone', 'Anyone', 'Everyone who replies can buy'], ['unsaved_only', 'Skip contacts', 'Saved contacts are skipped and get nothing']],
-  'sell.handoff': [['never', 'Bot sells', 'The bot takes payment, then sends the QR'], ['on_reply', 'On reply', 'The first buyer DM is yours to answer']],
-};
-for (const g of document.querySelectorAll('.pick[data-key]')) {
-  const key = g.dataset.key;
-  const sub = document.querySelector(`[data-sub="${key}"]`);
-  const bs = CHOICES[key].map(([v, label]) => {
-    const b = opt('', label, '', () => set(key, v));
-    b.dataset.v = v;
-    g.append(b);
+// radio builds a picker's choices for key. Each is [value, label, sub, icon].
+function radio(box, choices, get, pick) {
+  const bs = choices.map(([v, label, sub, ic]) => {
+    const b = opt(ic || '', label, sub, () => pick(v));
+    b.dataset.v = String(v);
+    box.append(b);
     return b;
   });
   paint(() => {
-    for (const b of bs) b.setAttribute('aria-checked', String(b.dataset.v === draft[key]));
-    if (sub) sub.textContent = (CHOICES[key].find(([v]) => v === draft[key]) || [])[2] || '';
+    for (const b of bs) {
+      const on = b.dataset.v === String(get());
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
   });
+  // Arrow keys move between the choices and pick, as in a radio group.
+  box.addEventListener('keydown', (e) => {
+    const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    const i = bs.indexOf(e.target.closest('.opt'));
+    if (!d || i < 0) return;
+    e.preventDefault();
+    const n = bs[(i + d + bs.length) % bs.length];
+    n.click();
+    n.focus();
+  });
+  return bs;
 }
 
-// ---------- offer ----------
+// ---------- groups ----------
 
 const groupName = (g) => {
   const known = D.groups.find((x) => x.jid === g || x.name === g);
   return known ? known.name || known.jid : g;
 };
+const byCount = () => draft['sell.group_count'] > 0;
 
-paint(() => {
-  const text = ['sell kadamba veg lunch'];
-  if (draft['sell.show_price']) text.push('₹30');
-  $('preview').textContent = text.join(' ') + (draft['sell.mention_extras'] ? ' + extras: Omelette' : '');
-  const n = draft['sell.group_count'] || draft['sell.groups'].length || 1;
-  $('groupCount').textContent = `${n} group${n > 1 ? 's' : ''}`;
-});
+paint(() => fillBlank('bGroups', groupsWords(draft, byCount() ? D.groups.map((g) => g.name || g.jid) : draft['sell.groups'].map(groupName)),
+  ['sell.groups', 'sell.group_count']));
+paint(() => $('bGroups').classList.toggle('warn', !draft['sell.group_count'] && !draft['sell.groups'].length));
 
 // Picked groups are named in posting order; "first N" takes the top of
 // config.toml's groups.
-const byCount = () => draft['sell.group_count'] > 0;
 const modes = [
   opt('', 'Pick', '', () => { if (byCount()) { draft['sell.groups'] = D.groups.slice(0, draft['sell.group_count']).map((g) => g.jid); set('sell.group_count', 0); } }),
-  opt('', 'First N', '', () => { if (!byCount()) { draft['sell.groups'] = []; set('sell.group_count', 1); } }),
+  opt('', 'First N', '', () => { if (!byCount() && D.groups.length) { draft['sell.groups'] = []; set('sell.group_count', 1); } }),
 ];
 $('groupMode').append(...modes);
-paint(() => { modes[0].setAttribute('aria-checked', String(!byCount())); modes[1].setAttribute('aria-checked', String(byCount())); });
+paint(() => {
+  modes[0].setAttribute('aria-checked', String(!byCount()));
+  modes[1].setAttribute('aria-checked', String(byCount()));
+  modes[1].disabled = !D.groups.length;
+});
 
 paint(() => {
   const box = $('groups');
@@ -219,7 +151,7 @@ paint(() => {
     box.replaceChildren(...D.groups.map((g, i) => {
       const c = el('button', 'chip' + (i < n ? '' : ' off'));
       c.type = 'button';
-      c.title = 'Post in the first groups up to this one';
+      c.setAttribute('aria-pressed', String(i < n));
       if (i < n) c.append(el('span', 'n', String(i + 1)));
       c.append(g.name || g.jid);
       c.addEventListener('click', () => set('sell.group_count', i + 1));
@@ -252,426 +184,177 @@ paint(() => {
   box.replaceChildren(...chips);
 });
 
-// dragToReorder lets a picked group's chip be dragged along the row, with a
-// mouse or a finger.
-function dragToReorder(chip, from) {
-  chip.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.x')) return;
+// drag follows one primary press on node, with a mouse or a finger:
+// start(e) on the press (return false to ignore it), move(e) as it moves,
+// end(cancelled) once when it ends however it ends.
+function drag(node, { start, move, end }) {
+  node.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (start(e) === false) return;
     e.preventDefault();
-    chip.setPointerCapture(e.pointerId);
-    chip.classList.add('dragging');
-    let to = from;
-    const move = (ev) => {
+    node.setPointerCapture(e.pointerId);
+    node.classList.add('dragging');
+    const onMove = (ev) => { if (ev.pointerId === e.pointerId) move(ev); };
+    const done = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      for (const [t, f] of [['pointermove', onMove], ['pointerup', done], ['pointercancel', done], ['lostpointercapture', done]]) node.removeEventListener(t, f);
+      node.classList.remove('dragging');
+      end(ev.type === 'pointercancel');
+    };
+    node.addEventListener('pointermove', onMove);
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) node.addEventListener(t, done);
+  });
+}
+
+// dragToReorder lets a picked group's chip be dragged along the row.
+function dragToReorder(chip, from) {
+  let to = from;
+  drag(chip, {
+    start: (e) => { if (e.target.closest('.x')) return false; to = from; return true; },
+    move: (ev) => {
       const over = document.elementFromPoint(ev.clientX, ev.clientY);
       const target = over && over.closest('#groups .chip.drag');
       if (target) to = Number(target.dataset.i);
-    };
-    const up = () => {
-      chip.removeEventListener('pointermove', move);
-      chip.classList.remove('dragging');
-      if (to !== from) {
-        const g = [...draft['sell.groups']];
-        g.splice(to, 0, ...g.splice(from, 1));
-        set('sell.groups', g);
-      }
-    };
-    chip.addEventListener('pointermove', move);
-    chip.addEventListener('pointerup', up, { once: true });
-    chip.addEventListener('pointercancel', up, { once: true });
+    },
+    end: (cancelled) => {
+      if (cancelled || to === from) return;
+      const g = [...draft['sell.groups']];
+      g.splice(to, 0, ...g.splice(from, 1));
+      set('sell.groups', g);
+    },
   });
 }
 
-$('postGap').addEventListener('input', (e) => set('sell.post_gap', Number(e.target.value)));
-paint(() => {
-  const v = draft['sell.post_gap'];
-  $('postGap').max = String(Math.max(60, v));
-  $('postGap').value = String(v);
-  $('postGapV').textContent = `${v}s`;
-});
+// ---------- offer goes up: a knob on a time strip ----------
 
-// list_at is seconds from the meal's start; the slider moves in 5 minutes.
-const listWord = (s) => {
-  if (s === 0) return 'At the start';
-  const m = Math.abs(s) / 60, t = m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}` : `${m}m`;
-  return `${t} ${s < 0 ? 'before' : 'after'} start`;
-};
-$('listAt').addEventListener('input', (e) => set('sell.list_at', Number(e.target.value) * 60));
+// The strip runs from 45 minutes before a meal to 15 minutes after a 2
+// hour one. The green bar is when the offer is up: from the knob to the
+// meal's end.
+const pct = (s) => `${(stripFrac(s) * 100).toFixed(2)}%`;
+{
+  const axis = $('stripAxis');
+  for (const [s, t] of [[-30 * 60, '-30m'], [0, 'start'], [60 * 60, '+1h'], [MEAL_LEN, 'end']]) {
+    const tk = el('span', '', t);
+    tk.style.left = pct(s);
+    axis.append(tk);
+  }
+  const meal = document.querySelector('.strip-meal');
+  meal.style.left = pct(0);
+  meal.style.width = `${((MEAL_LEN / (STRIP_TO - STRIP_FROM)) * 100).toFixed(2)}%`;
+}
 paint(() => {
   const v = draft['sell.list_at'];
-  $('listAt').value = String(Math.round(v / 60));
-  $('listAt').setAttribute('aria-valuetext', listWord(v));
-  $('listAtV').textContent = listWord(v);
+  $('stripKnob').style.left = pct(v);
+  $('stripLive').style.left = pct(v);
+  $('stripLive').style.width = `calc(${pct(MEAL_LEN)} - ${pct(v)})`;
+  $('listAtV').textContent = listAtWords(v);
+  $('strip').setAttribute('aria-valuemin', String(LIST_AT_MIN / 60));
+  $('strip').setAttribute('aria-valuemax', String(LIST_AT_MAX / 60));
+  $('strip').setAttribute('aria-valuenow', String(v / 60));
+  $('strip').setAttribute('aria-valuetext', listAtWords(v));
+  fillBlank('bListAt', listAtWords(v), ['sell.list_at']);
 });
-
-// ---------- repost ----------
-
-paint(() => $('repostBody').classList.toggle('dimmed', !draft['sell.repost']));
-
-// stepper fills box with − value + for key. step and the limits are in the
-// key's own unit; fmt shows a value.
-function stepper(box, key, { step, min, max, fmt, toUnit = (v) => v, fromUnit = (v) => v, zero = false }) {
-  const minus = el('button', '', '−');
-  const plus = el('button', '', '+');
-  const out = el('span');
-  minus.type = plus.type = 'button';
-  minus.setAttribute('aria-label', 'Less');
-  plus.setAttribute('aria-label', 'More');
-  const cur = () => toUnit(draft[key]);
-  minus.addEventListener('click', () => {
-    let v = cur() - step;
-    if (v < min) v = zero ? 0 : min;
-    set(key, fromUnit(v));
-  });
-  plus.addEventListener('click', () => set(key, fromUnit(Math.min(max, cur() <= 0 && zero ? min : cur() + step))));
-  box.replaceChildren(minus, out, plus);
-  return paint(() => {
-    const v = cur();
-    out.textContent = fmt(v);
-    minus.disabled = zero ? v <= 0 : v <= min;
-    plus.disabled = v >= max;
-  });
-}
-
-const SVG = 'http://www.w3.org/2000/svg';
-function ring(color) {
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('viewBox', '0 0 36 36');
-  const mk = (stroke) => {
-    const c = document.createElementNS(SVG, 'circle');
-    for (const [k, v] of Object.entries({ cx: 18, cy: 18, r: 15, fill: 'none', stroke, 'stroke-width': 3.5, 'stroke-linecap': 'round', pathLength: 100 })) c.setAttribute(k, v);
-    return c;
+{
+  const strip = $('strip');
+  const at = (e) => {
+    const r = strip.getBoundingClientRect();
+    set('sell.list_at', listAtFromFrac((e.clientX - r.left) / r.width));
   };
-  const arc = mk(color);
-  svg.append(mk('#252c3a'), arc);
-  return { svg, arc };
-}
-
-const TRIGGERS = [
-  { key: 'sell.repost_messages', cap: '💬 New messages', color: '#5aa9ff', step: 1, min: 1, max: 30, zero: true, fmt: (v) => (v ? String(v) : 'Off') },
-  { key: 'sell.repost_listings', cap: '🍱 Rival listings', color: '#e2553f', step: 1, min: 1, max: 10, zero: true, fmt: (v) => (v ? String(v) : 'Off') },
-];
-for (const t of TRIGGERS) {
-  const card = el('div', 'tcard');
-  const r = el('div', 'ring');
-  const { svg, arc } = ring(t.color);
-  const num = el('span', 'num');
-  r.append(svg, num);
-  const box = el('div', 'step');
-  card.append(r, el('span', 'cap', t.cap), box);
-  $('triggers').append(card);
-  stepper(box, t.key, t);
-  paint(() => {
-    const v = (t.toUnit || ((x) => x))(draft[t.key]);
-    num.textContent = t.fmt(v);
-    arc.setAttribute('stroke-dasharray', `${Math.min(100, (v / t.max) * 100)} 100`);
-    card.classList.toggle('off', !v);
+  drag(strip, { start: (e) => { strip.focus({ preventScroll: true }); at(e); }, move: at, end: () => {} });
+  strip.addEventListener('keydown', (e) => {
+    const d = { ArrowLeft: -300, ArrowDown: -300, ArrowRight: 300, ArrowUp: 300 }[e.key];
+    if (e.key === 'Home') set('sell.list_at', LIST_AT_MIN);
+    else if (e.key === 'End') set('sell.list_at', LIST_AT_MAX);
+    else if (d) set('sell.list_at', Math.min(LIST_AT_MAX, Math.max(LIST_AT_MIN, draft['sell.list_at'] + d)));
+    else return;
+    e.preventDefault();
   });
 }
 
-// One pip per allowed repost, up to config.MaxRepostsLimit.
-const pips = Array.from({ length: 20 }, (_, i) => {
-  const p = el('button', 'pip');
-  p.type = 'button';
-  p.setAttribute('aria-label', `${i + 1}`);
-  p.addEventListener('click', () => set('sell.max_reposts', draft['sell.max_reposts'] === i + 1 ? i : i + 1));
-  $('pips').append(p);
-  return p;
-});
-paint(() => {
-  const n = draft['sell.max_reposts'];
-  pips.forEach((p, i) => p.classList.toggle('on', i < n));
-  $('maxV').textContent = String(n);
-});
+// ---------- who buys, who closes ----------
 
-// ---------- market ----------
-
-// A list of short strings, as chips with ✕ and a ＋ that opens an input.
-for (const box of document.querySelectorAll('[data-list]')) {
-  const key = box.dataset.list;
-  const emoji = 'emoji' in box.dataset;
-  const minimum = key === 'sold.emojis' ? 1 : 0;
-  let adding = false;
-  paint(() => {
-    const list = draft[key];
-    const chips = list.map((w, i) => {
-      const c = el('span', 'chip' + (emoji ? ' emoji' : ''), w);
-      if (list.length > minimum) {
-        const x = el('button', 'x', '✕');
-        x.type = 'button';
-        x.setAttribute('aria-label', `Remove ${w}`);
-        x.addEventListener('click', () => set(key, list.filter((_, j) => j !== i)));
-        c.append(x);
-      }
-      return c;
-    });
-    if (adding) {
-      const c = el('span', 'chip' + (emoji ? ' emoji' : ''));
-      const inp = el('input');
-      inp.maxLength = emoji ? 8 : 24;
-      inp.setAttribute('aria-label', emoji ? 'New emoji' : 'New word');
-      const done = (keep) => {
-        if (!adding) return;
-        adding = false;
-        const v = inp.value.trim();
-        if (keep && v && !list.includes(v)) set(key, [...list, v]); else repaint();
-      };
-      inp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); done(true); }
-        if (e.key === 'Escape') done(false);
-      });
-      inp.addEventListener('blur', () => done(true));
-      c.append(inp);
-      chips.push(c);
-      requestAnimationFrame(() => inp.focus());
-    } else {
-      const add = el('button', 'chip add', emoji ? '＋' : '＋ word');
-      add.type = 'button';
-      add.addEventListener('click', () => { adding = true; repaint(); });
-      chips.push(add);
-    }
-    box.replaceChildren(...chips);
-  });
+const WORDS = {
+  'sell.buyers': [['anyone', 'anyone', 'Everyone who replies'], ['unsaved_only', 'strangers only', 'Saved contacts get nothing']],
+  'sell.handoff': [['never', 'the bot closes the deal', 'It takes payment and sends the QR'], ['on_reply', 'I answer the first DM', 'Then the bot stays out']],
+};
+for (const [key, id] of [['sell.buyers', 'bBuyers'], ['sell.handoff', 'bHandoff']]) {
+  radio(document.querySelector(`.opts[data-key="${key}"]`), WORDS[key].map(([v, w, sub]) => [v, cap(w), sub]),
+    () => draft[key], (v) => set(key, v));
+  paint(() => fillBlank(id, (WORDS[key].find(([v]) => v === draft[key]) || [, draft[key]])[1], [key]));
 }
 
-for (const box of document.querySelectorAll('.step[data-key]')) {
-  stepper(box, box.dataset.key, { step: 1, min: 1, max: 168, toUnit: (s) => Math.round(s / 3600), fromUnit: (h) => h * 3600, fmt: (h) => `${h}h` });
+// ---------- haggle: a sparkline of the price ----------
+
+function spark(smart) {
+  const svg = svgNode('svg', { viewBox: '0 0 120 36', class: 'hspark' + (smart ? ' smart' : '') });
+  svg.append(svgNode('line', { x1: 0, x2: 120, y1: 33, y2: 33, class: 'floor' }));
+  if (smart) svg.append(svgNode('rect', { x: 80, y: 0, width: 40, height: 36, class: 'late' }));
+  svg.append(svgNode('path', { d: sparkPath(haggleLine(smart), 120, 34), class: 'line', pathLength: 100 }));
+  return svg;
+}
+{
+  const box = $('haggleOpts');
+  const bs = radio(box, [[true, 'Smart', 'Hold the usual price, drop to my floor in the last 2 hours'], [false, 'Anywhere in my range', 'Take any offer between my floor and my price']],
+    () => !!draft['sell.smart_haggle'], (v) => set('sell.smart_haggle', v));
+  bs[0].prepend(spark(true));
+  bs[1].prepend(spark(false));
+  for (const b of bs) b.classList.add('has-art');
+  paint(() => fillBlank('bHaggle', draft['sell.smart_haggle'] ? 'smart' : 'anywhere in my range', ['sell.smart_haggle']));
 }
 
-// ---------- calendar ----------
+// ---------- payment ----------
 
-const MEAL_COLOR = { breakfast: '#f2b51b', lunch: '#34c463', snacks: '#5aa9ff', dinner: '#e2553f' };
-const MEAL_SHORT = { breakfast: 'BF' };
-const clock = (s) => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
-
-function restartTag(id, key) {
-  paint(() => { $(id).hidden = !(D.restart.includes(key) || !same(draft[key], D.values[key])); });
-}
-restartTag('messRestart', 'messes.veg_only');
-
-let mealInputs = null;
+radio($('paidOpts'), [[true, 'UPI', 'A screenshot of the payment counts'], [false, 'WhatsApp Pay', 'Only a WhatsApp payment notice counts']],
+  () => !!draft['sell.accept_payment_images'], (v) => set('sell.accept_payment_images', v));
 paint(() => {
-  const times = draft['meals.times'];
-  const bars = [el('div', 'axis')];
-  for (const name of D.meals) {
-    const t = times[name];
-    if (!t) continue;
-    const st = clock(t.starts);
-    const en = clock(t.ends);
-    if (!(en > st)) continue;
-    const b = el('div', 'meal');
-    b.style.left = `${(st / 1440) * 100}%`;
-    b.style.width = `${((en - st) / 1440) * 100}%`;
-    b.style.background = MEAL_COLOR[name] || '#9aa3b5';
-    const label = el('span', '', MEAL_SHORT[name] || name);
-    label.style.color = MEAL_COLOR[name] || '#9aa3b5';
-    b.append(label);
-    bars.push(b);
-  }
-  const ticks = el('div', 'ticks');
-  for (const h of [0, 6, 12, 18, 24]) ticks.append(el('span', '', String(h)));
-  $('day').replaceChildren(...bars, ticks);
-
-  // The inputs are built once so typing in one keeps its focus.
-  if (!mealInputs) {
-    mealInputs = {};
-    for (const name of D.meals) {
-      const row = el('label', 'time');
-      const dot = el('span', 'dot');
-      dot.style.background = MEAL_COLOR[name] || '#9aa3b5';
-      // Text, not type=time: that shows 12-hour clocks in some locales,
-      // and the mess timings are 24-hour.
-      const a = el('input');
-      const b = el('input');
-      for (const x of [a, b]) {
-        x.type = 'text';
-        x.inputMode = 'numeric';
-        x.maxLength = 5;
-        x.placeholder = 'HH:MM';
-        x.spellcheck = false;
-      }
-      a.setAttribute('aria-label', `${name} starts`);
-      b.setAttribute('aria-label', `${name} ends`);
-      const hhmm = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
-      const update = () => {
-        a.classList.toggle('red', !hhmm(a.value));
-        b.classList.toggle('red', !hhmm(b.value));
-        if (!hhmm(a.value) || !hhmm(b.value)) return;
-        set('meals.times', Object.assign(clone(draft['meals.times']), { [name]: { starts: a.value, ends: b.value } }));
-      };
-      a.addEventListener('change', update);
-      b.addEventListener('change', update);
-      row.append(dot, el('b', '', MEAL_SHORT[name] || name), a, b);
-      $('mealTimes').append(row);
-      mealInputs[name] = [a, b];
-    }
-  }
-  for (const [name, [a, b]] of Object.entries(mealInputs)) {
-    const t = times[name] || { starts: '', ends: '' };
-    if (document.activeElement !== a) a.value = t.starts;
-    if (document.activeElement !== b) b.value = t.ends;
-    if (document.activeElement !== b) b.classList.toggle('red', !!t.starts && clock(t.ends) <= clock(t.starts));
-  }
-});
-
-// Seasons: a year bar, then one row per season.
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const DAYS_IN = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-const yearDay = (md) => { const [m, d] = md.split('-').map(Number); return DAYS_IN.slice(0, m - 1).reduce((a, b) => a + b, 0) + d - 1; };
-
-function monthDay(value, onChange, label) {
-  const [m, d] = value.split('-').map(Number);
-  const ms = el('select');
-  const ds = el('select');
-  ms.setAttribute('aria-label', `${label} month`);
-  ds.setAttribute('aria-label', `${label} day`);
-  MONTHS.forEach((n, i) => ms.append(new Option(n, String(i + 1))));
-  const days = () => {
-    const keep = Number(ds.value) || d;
-    ds.replaceChildren(...Array.from({ length: DAYS_IN[Number(ms.value) - 1] }, (_, i) => new Option(String(i + 1), String(i + 1))));
-    ds.value = String(Math.min(keep, ds.options.length));
-  };
-  ms.value = String(m);
-  days();
-  ds.value = String(d);
-  const emit = () => onChange(`${ms.value.padStart(2, '0')}-${ds.value.padStart(2, '0')}`);
-  ms.addEventListener('change', () => { days(); emit(); });
-  ds.addEventListener('change', emit);
-  const box = el('span', 'md');
-  box.append(ms, ds);
-  return box;
-}
-
-// seasonRows is the list the rows show, so a repaint rebuilds them only
-// when something else changed it (add, remove, undo, save).
-let seasonRows = null;
-paint(() => {
-  const ss = draft['seasons'];
-  const bar = [];
-  for (const s of ss) {
-    const a = yearDay(s.starts);
-    const b = yearDay(s.ends);
-    const parts = b >= a ? [[a, b]] : [[a, 364], [0, b]];
-    for (const [x, y] of parts) {
-      const seg = el('div', 'yseg ' + (s.term ? 'term' : 'brk'), (y - x) > 40 ? s.name.split(' ')[0] : '');
-      seg.style.left = `${(x / 365) * 100}%`;
-      seg.style.width = `${((y - x + 1) / 365) * 100}%`;
-      seg.title = s.name;
-      bar.push(seg);
-    }
-  }
-  $('year').replaceChildren(...bar);
-
-  // Typing in a row updates seasonRows first, so the row keeps its focus.
-  if (same(seasonRows, ss)) return;
-  seasonRows = clone(ss);
-  const rows = ss.map((s, i) => {
-    const row = el('div', 'season');
-    const name = el('input');
-    name.type = 'text';
-    name.value = s.name;
-    name.maxLength = 40;
-    name.setAttribute('aria-label', 'Season name');
-    const edit = (patch) => {
-      const next = clone(draft['seasons']);
-      Object.assign(next[i], patch);
-      seasonRows = clone(next);
-      set('seasons', next);
-    };
-    name.addEventListener('input', () => edit({ name: name.value }));
-    const term = el('button', 'term-tg', 'Term');
-    term.type = 'button';
-    term.setAttribute('aria-pressed', String(s.term));
-    term.addEventListener('click', () => { term.setAttribute('aria-pressed', String(!draft['seasons'][i].term)); edit({ term: !draft['seasons'][i].term }); });
-    const del = el('button', 'icon-btn', '✕');
-    del.type = 'button';
-    del.setAttribute('aria-label', `Remove ${s.name}`);
-    del.addEventListener('click', () => set('seasons', draft['seasons'].filter((_, j) => j !== i)));
-    row.append(name, term, monthDay(s.starts, (v) => edit({ starts: v }), 'Starts'), el('span', 'to', '→'), monthDay(s.ends, (v) => edit({ ends: v }), 'Ends'), del);
-    return row;
-  });
-  const add = el('button', 'chip add', '＋ season');
-  add.type = 'button';
-  add.addEventListener('click', () => set('seasons', [...draft['seasons'], { name: 'New season', term: false, starts: '01-01', ends: '01-01' }]));
-  $('seasons').replaceChildren(...rows, add);
-});
-
-paint(() => {
-  const veg = draft['messes.veg_only'];
-  $('messes').replaceChildren(...D.messes.map((m) => {
-    const c = el('button', 'chip mess');
-    c.type = 'button';
-    c.setAttribute('aria-pressed', String(!!veg[m]));
-    c.title = veg[m] ? 'Veg only. Click to allow non-veg.' : 'Click to mark veg only';
-    const ic = el('span', 'mess-ic');
-    ic.append(svgEl(messIcon(m)));
-    c.append(ic, cap(m));
-    if (veg[m]) c.append(el('span', 'leaf', '🌿'));
-    c.addEventListener('click', () => set('messes.veg_only', Object.assign(clone(veg), { [m]: !veg[m] })));
-    return c;
-  }));
+  const upiOn = !!draft['sell.accept_payment_images'];
+  fillBlank('bPaid', upiOn ? 'UPI' : 'WhatsApp Pay', ['sell.accept_payment_images', 'sell.upi']);
+  $('bPaid').classList.toggle('warn', upiOn && !draft['sell.upi']);
+  $('upiRow').hidden = !upiOn;
 });
 
 // Your UPI ID: typed, or read from a picture of your UPI QR. The server
-// checks it on save.
+// checks it on save. The QR under it is what a buyer would get for ₹50, so
+// you can scan it with your own UPI app. The checks match config.ParseUPI.
 const upi = document.querySelector('[data-key="sell.upi"]');
 upi.addEventListener('input', () => set('sell.upi', upi.value.trim()));
 paint(() => { if (document.activeElement !== upi) upi.value = draft['sell.upi'] || ''; });
-
-// The test QR under the UPI field: the QR a buyer would get for the test
-// amount, redrawn as you type, so you can scan it with your own UPI app
-// and check it opens a payment to you. Nothing here is saved. The checks
-// match config.ParseUPI and parsePreviewAmount, which the server runs.
 const UPI_ID = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{1,64}$/;
-const UPI_AMT = /^[0-9]{1,6}(\.[0-9]{1,2})?$/;
 let upiQRFor = null;
 let upiQRTimer;
 function paintUPIQR() {
   const id = upi.value.trim().toLowerCase();
-  const amt = $('upiAmt').value.trim();
-  const qrImg = $('upiQR');
-  const okID = UPI_ID.test(id);
-  const okAmt = UPI_AMT.test(amt) && Number(amt) > 0 && Number(amt) <= 100000;
-  for (const b of $('upiPicks').children) b.setAttribute('aria-pressed', String(Number(b.dataset.amt) === Number(amt) && amt !== ''));
-  // The card shows once the UPI ID reads right. A bad amount dims the QR
-  // instead of removing it, so the card keeps its size while you type.
-  $('upiTest').hidden = !okID;
-  $('upiCap').textContent = !id || okID ? (okAmt ? '' : 'Type an amount from ₹0.01 to ₹1,00,000.')
-    : 'Type a full UPI ID, like name@okaxis, to see its QR.';
-  if (!okID || !okAmt) {
-    upiQRFor = null;
-    qrImg.classList.add('stale');
-    return;
-  }
-  const key = `${id} ${amt}`;
-  if (key === upiQRFor) return;
-  upiQRFor = key;
-  const n = Number(amt);
-  const rupees = n.toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
-  // Load off-screen and swap on load, so the old QR doesn't blink out.
+  const qr = $('upiQR');
+  const ok = UPI_ID.test(id);
+  qr.hidden = !ok;
+  $('upiCap').textContent = !id || ok ? '' : 'Type a full UPI ID, like name@okaxis.';
+  if (!ok) { upiQRFor = null; return; }
+  if (id === upiQRFor) return;
+  upiQRFor = id;
+  // Fade the last QR so nobody scans it for the new ID.
+  qr.classList.add('stale');
   const img = new Image();
   img.onload = () => {
-    if (upiQRFor !== key) return;
-    qrImg.src = img.src;
-    qrImg.alt = `UPI QR paying ₹${rupees} to ${id}`;
-    qrImg.classList.remove('stale');
+    if (upiQRFor !== id) return;
+    qr.src = img.src;
+    qr.alt = `Test UPI QR paying ₹50 to ${id}`;
+    qr.classList.remove('stale');
   };
   img.onerror = () => {
-    if (upiQRFor !== key) return;
+    if (upiQRFor !== id) return;
     upiQRFor = null;
-    qrImg.classList.add('stale');
-    $('upiCap').textContent = "Couldn't draw the QR for that UPI ID.";
+    qr.classList.add('stale');
+    $('upiCap').textContent = "Couldn't draw a QR for that UPI ID.";
   };
-  img.src = `api/upi-qr-preview?upi=${encodeURIComponent(id)}&amount=${encodeURIComponent(amt)}`;
+  img.src = `api/upi-qr-preview?upi=${encodeURIComponent(id)}&amount=50`;
 }
-function queueUPIQR() { clearTimeout(upiQRTimer); upiQRTimer = setTimeout(paintUPIQR, 250); }
+// The QR is drawn only while UPI is picked, so WhatsApp Pay users don't
+// fetch it.
+const queueUPIQR = () => {
+  clearTimeout(upiQRTimer);
+  if (draft['sell.accept_payment_images']) upiQRTimer = setTimeout(paintUPIQR, 250);
+};
 upi.addEventListener('input', queueUPIQR);
-$('upiAmt').addEventListener('input', queueUPIQR);
-$('upiPicks').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  $('upiAmt').value = b.dataset.amt;
-  paintUPIQR();
-});
 paint(queueUPIQR);
 $('upiPick').addEventListener('click', () => $('upiFile').click());
 $('upiFile').addEventListener('change', async () => {
@@ -688,29 +371,186 @@ $('upiFile').addEventListener('change', async () => {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     set('sell.upi', data.upi);
-    showErr();
+    $('upiCap').textContent = '';
   } catch (e) {
-    showErr(e);
+    // Shown next to the field: #err sits behind the open picker.
+    $('upiCap').textContent = e.message || String(e);
   } finally {
     $('upiPick').disabled = false;
   }
 });
 
+// The trust slider: three stops over accept_unreadable_payments and
+// payee_name (see trustStop). A saved mix that is no stop shows stop 0,
+// with a note, and stays as it is until the slider moves.
+let lastName = '';
+function shield(clipId) {
+  const svg = svgNode('svg', { viewBox: '0 0 40 46' });
+  const d = 'M20 2 37 8v13c0 11-7.5 19.5-17 23C10.5 40.5 3 32 3 21V8Z';
+  const clip = svgNode('clipPath', { id: clipId });
+  clip.append(svgNode('path', { d }));
+  const fill = svgNode('rect', { x: 0, y: 0, width: 40, height: 46, class: 'sh-fill', 'clip-path': `url(#${clipId})` });
+  svg.append(clip, fill, svgNode('path', { d, class: 'sh-edge' }), svgNode('path', { d: 'M13 23l5 5 9-10', class: 'sh-tick' }));
+  return svg;
+}
+$('shield').append(shield('shieldClip'));
+$('bTrust').append(shield('shieldClip2'));
+for (const [i, t] of TRUST_STOPS.entries()) {
+  const b = el('button', '', t);
+  b.type = 'button';
+  b.tabIndex = -1;
+  b.addEventListener('click', () => pickTrust(i, true));
+  $('trustStops').append(b);
+}
+// wantName keeps stop 2 on screen while its name box is still empty. Save
+// refuses that state, and Undo or another stop clears it. A save that
+// finishes keeps it: Save refused it unless a name was set, so if it is
+// set now it was picked while the save was on its way.
+let wantName = false;
+onReset = (afterSave) => {
+  if (!afterSave) wantName = false;
+  lastName = D.values['sell.payee_name'] || lastName;
+};
+const needsName = () => wantName && !(draft['sell.payee_name'] || '').trim();
+pending = needsName;
+// focusName moves to the name box. Only a tap on a stop's label does
+// that: arrows and drags on the slider keep focus where it is.
+function pickTrust(stop, focusName) {
+  wantName = stop === 2;
+  const name = (draft['sell.payee_name'] || '').trim() || lastName;
+  patch(trustPatch(stop, name));
+  if (focusName && stop === 2 && !name) requestAnimationFrame(() => $('payee').focus());
+}
+$('trustR').addEventListener('input', (e) => pickTrust(Number(e.target.value)));
+$('payee').addEventListener('input', () => {
+  lastName = $('payee').value.trim();
+  set('sell.payee_name', lastName);
+});
+paint(() => {
+  const s = trustStop(draft);
+  if (s === 2) wantName = true;
+  else if (s === 0) wantName = false;
+  // A mix that is no stop shows the lowest, and the note says what it does.
+  const shown = s === null ? 0 : wantName ? 2 : s;
+  if (draft['sell.payee_name']) lastName = draft['sell.payee_name'];
+  $('trustR').value = String(shown);
+  $('trustR').setAttribute('aria-valuetext', TRUST_STOPS[shown]);
+  [...$('trustStops').children].forEach((b, i) => b.classList.toggle('on', i === shown));
+  $('payee').hidden = shown !== 2;
+  if (document.activeElement !== $('payee')) $('payee').value = draft['sell.payee_name'] || '';
+  for (const s2 of document.querySelectorAll('.shield, .shield-b')) s2.dataset.level = String(shown);
+  $('bTrust').setAttribute('aria-label', `Payment checks: ${s === null ? 'custom' : TRUST_STOPS[shown]}`);
+  $('bTrust').classList.toggle('dirty', ['sell.accept_unreadable_payments', 'sell.payee_name'].some((k) => !same(draft[k], D.values[k])));
+  $('bTrust').classList.toggle('warn', needsName());
+  const shots = !!draft['sell.accept_payment_images'];
+  let note = '';
+  if (shots && !D.reads_screenshots) note = "This server can't read screenshots yet, so any image counts.";
+  else if (s === null) note = 'Blank WhatsApp Pay notices count, and screenshots must show your name.';
+  else if (needsName()) note = 'Type the name your UPI app shows for you.';
+  else if (!shots && shown === 2) note = 'The name check is for UPI screenshots.';
+  else if (shown === 0) note = 'Check your UPI app after each sale.';
+  $('trustNote').textContent = note;
+});
+
+// ---------- repost ----------
+
+paint(() => {
+  fillBlank('bRepost', draft['sell.repost'] ? 'when my post gets buried' : 'never', ['sell.repost', 'sell.repost_messages', 'sell.repost_listings', 'sell.max_reposts']);
+  $('repostBody').classList.toggle('dimmed', !draft['sell.repost']);
+  $('repostBody').inert = !draft['sell.repost'];
+  $('sink').classList.toggle('still', !draft['sell.repost']);
+});
+
+function ring(color) {
+  const svg = svgNode('svg', { viewBox: '0 0 36 36' });
+  const mk = (stroke) => svgNode('circle', { cx: 18, cy: 18, r: 15, fill: 'none', stroke, 'stroke-width': 3.5, 'stroke-linecap': 'round', pathLength: 100 });
+  const arc = mk(color);
+  svg.append(mk('var(--line, #252c3a)'), arc);
+  return { svg, arc };
+}
+const TRIGGERS = [
+  { key: 'sell.repost_messages', cap: 'new messages', color: '#5aa9ff', step: 1, min: 1, max: 30, zero: true, fmt: (v) => (v ? String(v) : 'Off') },
+  { key: 'sell.repost_listings', cap: 'rival posts', color: '#e2553f', step: 1, min: 1, max: 10, zero: true, fmt: (v) => (v ? String(v) : 'Off') },
+];
+for (const t of TRIGGERS) {
+  const card = el('div', 'tcard');
+  const r = el('div', 'ring');
+  const { svg, arc } = ring(t.color);
+  const num = el('span', 'num');
+  r.append(svg, num);
+  const box = el('div', 'step');
+  card.append(r, el('span', 'cap', t.cap), box);
+  $('triggers').append(card);
+  stepper(box, t.key, t);
+  paint(() => {
+    const v = draft[t.key];
+    num.textContent = t.fmt(v);
+    arc.setAttribute('stroke-dasharray', `${Math.min(100, (v / t.max) * 100)} 100`);
+    card.classList.toggle('off', !v);
+  });
+}
+// One pip per allowed repost, up to config.MaxRepostsLimit.
+const pips = Array.from({ length: 20 }, (_, i) => {
+  const p = el('button', 'pip');
+  p.type = 'button';
+  p.setAttribute('aria-label', `${i + 1}`);
+  p.addEventListener('click', () => set('sell.max_reposts', draft['sell.max_reposts'] === i + 1 ? i : i + 1));
+  $('pips').append(p);
+  return p;
+});
+paint(() => {
+  const n = draft['sell.max_reposts'];
+  pips.forEach((p, i) => { p.classList.toggle('on', i < n); p.setAttribute('aria-pressed', String(i < n)); });
+  $('maxV').textContent = String(n);
+});
+
+// ---------- advanced ----------
+
+paint(() => {
+  const text = ['sell kadamba veg lunch'];
+  if (draft['sell.show_price']) text.push('₹45');
+  $('preview').textContent = text.join(' ') + (draft['sell.mention_extras'] ? ' + extras: Omelette' : '');
+});
+
+$('postGap').addEventListener('input', (e) => set('sell.post_gap', Number(e.target.value)));
+paint(() => {
+  const v = draft['sell.post_gap'];
+  $('postGap').max = String(Math.max(60, v));
+  $('postGap').value = String(v);
+  $('postGapV').textContent = `${v}s`;
+});
+
+for (const box of document.querySelectorAll('.step[data-key]')) hoursStepper(box);
+
 const fee = document.querySelector('[data-key="sales.monthly_fee"]');
-fee.addEventListener('input', () => { const v = Math.max(0, Math.floor(Number(fee.value) || 0)); set('sales.monthly_fee', v); });
+fee.addEventListener('input', () => set('sales.monthly_fee', Math.max(0, Math.floor(Number(fee.value) || 0))));
 paint(() => { if (document.activeElement !== fee) fee.value = String(draft['sales.monthly_fee']); });
 
-// ---------- messages: what the bot says to buyers ----------
+// Beeper is kept in this browser under "mah", next to the board's view.
+// It isn't part of the draft: it applies at once.
+{
+  const b = $('beeper');
+  b.setAttribute('role', 'switch');
+  const on = () => (store.get('mah') || {}).via === 'beeper';
+  const show = () => b.setAttribute('aria-checked', String(on()));
+  b.addEventListener('click', () => { store.set('mah', Object.assign(store.get('mah') || {}, { via: on() ? 'whatsapp' : 'beeper' })); show(); });
+  show();
+}
+
+// Advanced stays open once opened.
+$('adv').open = !!store.get('mah-settings-adv');
+$('adv').addEventListener('toggle', () => store.set('mah-settings-adv', $('adv').open));
+
+// ---------- wording: what the bot says to buyers ----------
 
 // draft['sell.messages'] holds only the messages this account rewrote, as
 // variants of one or more parts. A message left out keeps the built-in
-// lines from D.wording. The checks here match internal/wording, which the
-// server runs again on save.
+// lines from D.wording. The server checks them again on save.
 
-let msgCur = null;      // the slot open in the editor
-let msgShown = 0;       // which variant the preview shows
-let msgView = null;     // what the editor last drew, so typing doesn't redraw it
-let msgLastInput = null; // where a variable chip inserts
+let msgCur = null;       // the slot open in the editor
+let msgShown = 0;        // which variant the preview shows
+let msgView = null;      // what the editor last drew, so typing doesn't redraw it
+let msgLastInput = null; // where a chip inserts
 
 const W = () => D.wording;
 const slotOf = (id) => W().slots.find((s) => s.id === id);
@@ -719,55 +559,23 @@ const variantsOf = (id) => ownMsgs()[id] || slotOf(id).default;
 const varOf = (name) => W().vars.find((v) => v.name === name);
 const sample = () => Object.fromEntries(W().vars.map((v) => [v.name, v.example]));
 
-// setVariants saves id's variants, dropping them when they match the
-// built-in ones so the message keeps following them.
 function setVariants(id, vs) {
   const next = clone(ownMsgs());
   if (vs === null || same(vs, slotOf(id).default)) delete next[id]; else next[id] = vs;
   set('sell.messages', next);
 }
-
-function checkVariant(slot, parts) {
-  const errs = [];
-  const allowed = slot.uses || [];
-  if (slot.single && parts.length > 1) errs.push('must be a single message');
-  if (parts.length > W().max_parts) errs.push(`at most ${W().max_parts} messages`);
-  for (const p of parts) {
-    if (!p.trim()) { errs.push('has an empty message'); continue; }
-    if (p.length > W().max_len) errs.push(`a message is over ${W().max_len} characters`);
-    let open = false;
-    for (const c of p) {
-      if (c === '[') { if (open) errs.push('has [ ] inside [ ]'); open = true; }
-      if (c === ']') { if (!open) errs.push('has a ] without its ['); open = false; }
-    }
-    if (open) errs.push('has a [ without its ]');
-    const names = [...p.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]);
-    for (const n of names) if (!allowed.includes(n)) errs.push(`{${n}} isn't available here`);
-    if ((p.match(/\{/g) || []).length !== names.length || (p.match(/\}/g) || []).length !== names.length) errs.push('has a { without its }');
-    if (!p.replace(/\[[^\[\]]*\]/g, '').trim()) errs.push('a message is all optional, so it could come out empty');
-    if (slot.needs_text && p.replace(/\[[^\[\]]*\]/g, '').replace(/\{[^{}]*\}/g, '').trim().length < 3) errs.push('needs some words of its own, not just variables');
-  }
-  const all = parts.join('\n');
-  for (const r of slot.required || []) if (!all.includes(`{${r}}`)) errs.push(`needs {${r}} so the buyer sees it`);
-  return [...new Set(errs)];
-}
-
+const check = (slot, parts) => checkVariant(slot, parts, W());
 function slotErrors(id) {
   const vs = ownMsgs()[id];
   if (!vs) return [];
   if (!vs.length) return ['needs at least one variant'];
-  return vs.flatMap((parts) => checkVariant(slotOf(id), parts));
+  return vs.flatMap((parts) => check(slotOf(id), parts));
 }
-const badSlots = () => (D && W() ? W().slots.filter((s) => slotErrors(s.id).length).map((s) => s.name) : []);
-
-// fill renders a template like the bot does: an optional bit with an
-// empty variable in it drops out.
-function fill(tmpl, vals) {
-  return tmpl
-    .replace(/\[([^\[\]]*)\]/g, (_, inner) => ([...inner.matchAll(/\{(\w+)\}/g)].every((m) => vals[m[1]]) ? inner : ''))
-    .replace(/\{([^{}]*)\}/g, (_, k) => vals[k] || '')
-    .replace(/ {2,}/g, ' ').trim();
-}
+beforeSave = () => {
+  if (needsName()) return 'Type your banking name for "Check name too", or pick another check.';
+  const bad = W() ? W().slots.filter((s) => slotErrors(s.id).length).map((s) => s.name) : [];
+  return bad.length ? `Fix the messages marked in red first: ${bad.join(', ')}` : '';
+};
 
 function paintMsgList() {
   const out = [];
@@ -782,8 +590,7 @@ function paintMsgList() {
     b.append(dot, s.name, el('span', 'n', String(variantsOf(s.id).length)));
     b.addEventListener('click', () => {
       msgCur = s.id; msgShown = 0; msgView = null; repaint();
-      // On a phone the editor sits under the list.
-      if (matchMedia('(max-width: 700px)').matches) $('msgEd').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (matchMedia('(max-width: 700px)').matches) $('msgEd').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
     });
     out.push(b);
   }
@@ -794,17 +601,14 @@ function paintMsgList() {
   $('msgCols').classList.toggle('off', !draft['sell.own_wording']);
 }
 
-// paintChecks refreshes the parts of the editor that follow the text:
-// errors, the preview and the list's dots. Typing calls it instead of
-// redrawing, so the input keeps its focus and caret.
 function paintChecks() {
   const slot = slotOf(msgCur);
   const vs = variantsOf(msgCur);
   document.querySelectorAll('#msgEd .variant').forEach((box, i) => {
-    const errs = vs[i] ? checkVariant(slot, vs[i]) : [];
+    const errs = vs[i] ? check(slot, vs[i]) : [];
     box.classList.toggle('bad', errs.length > 0);
     box.classList.toggle('shown', i === msgShown);
-    box.querySelector('.v-errs').replaceChildren(...errs.map((e) => el('div', 'v-err', `⚠ ${e}`)));
+    box.querySelector('.v-errs').replaceChildren(...errs.map((e) => el('div', 'v-err', e)));
   });
   const parts = vs[Math.min(msgShown, vs.length - 1)] || [];
   const vals = sample();
@@ -814,17 +618,19 @@ function paintChecks() {
     return b;
   });
   $('msgPreview').replaceChildren(...(bubs.length ? bubs : [el('div', 'bub me ghost', '(nothing)')]));
+  if ($('msgReset')) $('msgReset').hidden = !ownMsgs()[msgCur];
   paintMsgList();
 }
 
-function insertVar(name) {
+// typeInto edits the input the chips last pointed at.
+function typeInto(fn) {
   const inp = msgLastInput && document.body.contains(msgLastInput) ? msgLastInput : document.querySelector('#msgEd .part input');
   if (!inp) return;
-  const at = inp.selectionStart ?? inp.value.length;
-  const end = inp.selectionEnd ?? at;
-  inp.value = inp.value.slice(0, at) + `{${name}}` + inp.value.slice(end);
+  const { text, caret } = fn(inp.value, inp.selectionStart, inp.selectionEnd);
+  if (text === inp.value) { inp.focus(); return; }
+  inp.value = text;
   inp.focus();
-  inp.setSelectionRange(at + name.length + 2, at + name.length + 2);
+  inp.setSelectionRange(caret, caret);
   inp.dispatchEvent(new Event('input'));
 }
 
@@ -836,53 +642,48 @@ function paintMsgEditor() {
   if (view === msgView) { paintChecks(); return; }
   msgView = view;
 
-  const head = el('div', 'h');
-  head.append(slot.group, el('span', 'sp'));
-  if (own) {
-    const reset = el('button', 'btn small tiny', '↺ Reset to default');
-    reset.type = 'button';
-    reset.addEventListener('click', () => { msgShown = 0; setVariants(msgCur, null); });
-    head.append(reset);
-  }
-  const q = el('button', 'q-btn', '?');
-  q.type = 'button';
-  q.title = 'What can I write here?';
-  q.setAttribute('aria-label', 'Help with variables');
-  q.addEventListener('click', openVarHelp);
-  head.append(q);
+  const head = el('div', 'msg-head');
+  head.append(el('div', 'msg-title', slot.name), el('span', 'sp'));
+  const reset = el('button', 'btn small tiny', 'Reset');
+  reset.type = 'button';
+  reset.id = 'msgReset';
+  reset.hidden = !own;
+  reset.addEventListener('click', () => { msgShown = 0; setVariants(msgCur, null); });
+  head.append(reset);
 
+  // Chips: tap one to put it where the caret is. A star means the message
+  // needs it. [ ] wraps the picked text so it drops out when it's empty.
   const chips = el('div', 'vars');
-  chips.append(el('span', 'lbl', 'Click to insert'));
   for (const name of slot.uses || []) {
-    const c = el('button', 'var', `{${name}}`);
+    const v = varOf(name);
+    const c = el('button', 'var');
     c.type = 'button';
+    c.append(`{${name}}`, el('i', '', v?.example || ''));
     if ((slot.required || []).includes(name)) c.classList.add('req');
-    c.title = varOf(name)?.about || '';
+    c.title = v?.about || '';
     c.addEventListener('mousedown', (e) => e.preventDefault());
-    c.addEventListener('click', () => insertVar(name));
+    c.addEventListener('click', () => typeInto((t, a, b) => insertToken(t, a, b, `{${name}}`)));
     chips.append(c);
   }
-  const hint = el('p', 'msg-hint');
-  hint.append('Wrap optional bits in [ ]. ', el('code', '', '[, for {day}]'), ' drops out when the meal is today.');
+  const wrap = el('button', 'var optional');
+  wrap.type = 'button';
+  wrap.append('[ ]', el('i', '', 'optional'));
+  wrap.title = 'Wrap the picked text so it drops out when a value in it is empty';
+  wrap.addEventListener('mousedown', (e) => e.preventDefault());
+  wrap.addEventListener('click', () => typeInto(wrapOptional));
+  chips.append(wrap);
 
   const edit = (fn) => { const next = clone(variantsOf(msgCur)); fn(next); setVariants(msgCur, next); };
   const boxes = vs.map((parts, i) => {
     const box = el('div', 'variant');
-    const vh = el('div', 'variant-h', `Variant ${i + 1}${parts.length > 1 ? ` · ${parts.length} messages` : ''}`);
-    vh.append(el('span', 'sp'));
-    const eye = el('button', 'icon-btn', '👁');
-    eye.type = 'button';
-    eye.title = 'Preview this one';
-    eye.addEventListener('click', () => { msgShown = i; paintChecks(); });
-    vh.append(eye);
+    box.addEventListener('click', (e) => { if (!e.target.closest('button, input')) { msgShown = i; paintChecks(); } });
     if (vs.length > 1) {
-      const del = el('button', 'icon-btn', '✕');
+      const del = el('button', 'icon-btn v-del', '✕');
       del.type = 'button';
-      del.title = 'Delete this variant';
+      del.setAttribute('aria-label', `Delete variant ${i + 1}`);
       del.addEventListener('click', () => { msgShown = 0; edit((n) => n.splice(i, 1)); });
-      vh.append(del);
+      box.append(del);
     }
-    box.append(vh);
     parts.forEach((p, j) => {
       const row = el('div', 'part');
       const inp = el('input');
@@ -895,23 +696,22 @@ function paintMsgEditor() {
       inp.addEventListener('input', () => {
         const next = clone(variantsOf(msgCur));
         next[i][j] = inp.value;
-        // Keep the editor as it is: only the text changed.
         msgView = JSON.stringify([msgCur, next, !same(next, slot.default)]);
         msgShown = i;
         setVariants(msgCur, next);
       });
-      row.append(el('span', 'k', String(j + 1)), inp);
+      row.append(inp);
       if (parts.length > 1) {
         const x = el('button', 'icon-btn', '✕');
         x.type = 'button';
-        x.title = 'Remove this message';
+        x.setAttribute('aria-label', 'Remove this message');
         x.addEventListener('click', () => edit((n) => n[i].splice(j, 1)));
         row.append(x);
       }
       box.append(row);
     });
     if (!slot.single && parts.length < W().max_parts) {
-      const add = el('button', 'add-part', '+ follow-up message');
+      const add = el('button', 'add-part', '+ follow-up');
       add.type = 'button';
       add.addEventListener('click', () => edit((n) => n[i].push('')));
       box.append(add);
@@ -920,24 +720,19 @@ function paintMsgEditor() {
     return box;
   });
 
-  const addV = el('button', 'add-variant', '+ Add variant');
+  const addV = el('button', 'add-variant', '🎲 Add a variant');
   addV.type = 'button';
+  addV.title = 'The bot picks one at random each time';
   addV.disabled = vs.length >= W().max_variants;
   addV.addEventListener('click', () => {
     msgShown = vs.length;
     edit((n) => n.push([(slot.required || []).map((r) => `{${r}}`).join(' ')]));
   });
 
-  const ph = el('div', 'h', 'Preview');
-  ph.append(el('span', 'sp'));
-  const another = el('button', 'btn small tiny', '🎲 Another');
-  another.type = 'button';
-  another.addEventListener('click', () => { msgShown = (msgShown + 1) % variantsOf(msgCur).length; paintChecks(); });
-  ph.append(another);
   const chat = el('div', 'chat');
   chat.id = 'msgPreview';
 
-  $('msgEd').replaceChildren(head, el('div', 'msg-title', slot.name), el('div', 'msg-when', slot.when), chips, hint, ...boxes, addV, ph, chat);
+  $('msgEd').replaceChildren(head, el('div', 'msg-when', slot.when), chips, ...boxes, addV, chat);
   paintChecks();
 }
 
@@ -948,49 +743,16 @@ paint(() => {
   paintMsgEditor();
 });
 
-function openVarHelp() {
-  const slot = slotOf(msgCur);
-  const lead = $('varHelpLead');
-  lead.replaceChildren('Type these in any message and the bot fills them in when it sends. Faded ones aren\'t available in ', el('b', '', slot.name), '.');
-  $('varHelpRows').replaceChildren(...W().vars.map((v) => {
-    const tr = el('tr');
-    if (!(slot.uses || []).includes(v.name)) tr.className = 'na';
-    const name = el('td');
-    name.append(el('span', 'var', `{${v.name}}`));
-    const about = el('td', '', v.about);
-    if (v.can_be_empty) about.append(el('span', 'tag', 'can be empty'));
-    tr.append(name, el('td', 'ex', v.example), about);
-    return tr;
-  }));
-  $('varHelp').showModal();
-}
-$('varHelpX').addEventListener('click', () => $('varHelp').close());
-$('varHelp').addEventListener('click', (e) => { if (e.target === $('varHelp')) $('varHelp').close(); });
-
 // ---------- start ----------
 
 (async () => {
-  const m = await me();
-  const admin = m.role === 'admin';
-  isAdmin = admin;
-  $('role').textContent = admin ? 'Selling tabs are yours.' : 'Selling tabs are for your own WhatsApp.';
-  paintTiles(m);
-  try {
-    const r = await fetch('api/settings', { cache: 'no-store' });
-    if (r.status === 401) { toLogin(); return; }
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
-    D = await r.json();
-  } catch (e) {
-    showErr(e);
-    return;
-  }
-  draft = clone(D.values);
-  $('tabs').hidden = false;
-  for (const t of document.querySelectorAll('[data-mine]')) t.hidden = false;
-  if (admin) for (const t of document.querySelectorAll('[data-admin]')) t.hidden = false;
-  $('save').hidden = false;
+  if (!(await startSettings('api/settings'))) return;
+  $('main').hidden = false;
   repaint();
-  // A link like settings.html#offer opens that tab.
-  const last = location.hash.slice(1) || store.get('mah-settings-tab');
-  if (last && document.getElementById(last)) showPane(last);
+  // Old links like settings.html#offer open the matching picker.
+  const h = location.hash.slice(1);
+  const pick = { offer: 'groups', buyers: 'paid', repost: 'repost' }[h] || h;
+  const b = [...document.querySelectorAll('.blank[data-pick]')].find((x) => x.dataset.pick === pick);
+  if (b) b.click();
+  else if (location.hash === '#messages') { $('adv').open = true; $('msgCols').scrollIntoView(); }
 })();

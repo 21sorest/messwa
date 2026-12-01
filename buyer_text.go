@@ -35,7 +35,14 @@ var pick = func(n int) int { return rand.IntN(n) }
 
 // payTurn is how long a buyer asked to pay has before the next buyer gets
 // the turn.
-const payTurn = 2 * time.Minute
+const payTurn = 5 * time.Minute
+
+// payGrace keeps a turn open past payTurn for a payment sent on the last
+// second. WhatsApp timestamps round down to the second and messages can
+// arrive a few seconds late, so a screenshot sent at the deadline used to
+// miss the turn. The buyer still hears payTurn; only the bot waits longer.
+// The meal's end still cuts it off: a QR is no use after the meal.
+const payGrace = 15 * time.Second
 
 // lines renders the bot's replies for one sale, in the account's own
 // wording when it has some. The zero value says the built-in lines with
@@ -58,16 +65,22 @@ type lines struct {
 // saleLines are the lines for one meal. diet is "veg", "nonveg", "egg" or
 // empty; meal may carry a "#" suffix.
 func saleLines(cfg *config.Config, mess, diet, meal, date string, end time.Time, extras func() []string) lines {
+	return saleLinesFor(cfg, mess, diet, meal, "", date, end, extras)
+}
+
+func saleLinesFor(cfg *config.Config, mess, diet, meal, extra, date string, end time.Time, extras func() []string) lines {
 	var day func() string
 	if cfg != nil {
 		day = func() string { return offerDay(cfg, date) }
 	}
 	shown := diet
-	if shown == "nonveg" {
+	if extra != "" {
+		shown = ""
+	} else if shown == "nonveg" {
 		shown = "non-veg"
 	}
 	return lines{cfg: cfg, end: end, extras: extras, day: day, vals: wording.Values{
-		"meal": portalMealLabel(mess, diet, meal), "mess": mess, "diet": shown, "mealtime": baseMeal(meal),
+		"meal": portalItemLabel(mess, diet, meal, extra), "mess": mess, "diet": shown, "mealtime": baseMeal(meal),
 		"wait": durationWords(payTurn),
 	}}
 }
@@ -181,10 +194,9 @@ func (l lines) counter(price, was, round int) reply {
 // message.
 func (l lines) nudge(price int) reply { return l.say("nudge", "price", fmt.Sprint(price)) }
 
-// quietDrop is the lower price a buyer gets when they stay quiet after
-// the nudge too. The bot stops waiting on them after it.
+// quietDrop sends only the lower number after silence, including with custom wording.
 func (l lines) quietDrop(price, was int) reply {
-	return l.say("quiet_drop", "price", fmt.Sprint(price), "was", priceWords(was))
+	return reply{fmt.Sprint(price)}
 }
 
 // lowest is the floor.
@@ -249,6 +261,15 @@ func (l lines) payNumber() reply { return l.say("pay_number") }
 // when [sell] accept_payment_images is on.
 func (l lines) askScreenshot() reply { return l.say("ask_screenshot") }
 
+// payShort tells a buyer whose payment screenshots add up to less than the
+// price how much more to send. paid and short are rupee amounts ("3.00").
+func (l lines) payShort(paid, short, price string) reply {
+	return l.with("paid", priceWords(paid), "short", priceWords(short), "price", priceWords(price)).say("pay_short")
+}
+
+// payUnclear answers an image that doesn't show a finished payment to you.
+func (l lines) payUnclear() reply { return l.say("pay_unclear") }
+
 // sold tells a buyer the meal went to someone else. A task that has ended
 // may send this and nothing else; see taskGate.sendSold.
 func (l lines) sold() reply { return l.say("sold") }
@@ -308,7 +329,13 @@ func priceWords[T int | string](p T) string {
 // qrCaption labels the meal QR, e.g. "kadamba lunch", so a buyer can see
 // it's the mess they paid for.
 func qrCaption(mess, meal string) string {
-	return strings.Join(strings.Fields(mess+" "+meal), " ")
+	return qrCaptionFor(mess, meal, "")
+}
+
+// qrCaptionFor labels the QR for a meal or separately sold extra, e.g.
+// "kadamba dinner egg".
+func qrCaptionFor(mess, meal, extra string) string {
+	return strings.Join(strings.Fields(mess+" "+meal+" "+strings.ToLower(strings.TrimSpace(extra))), " ")
 }
 
 // sendReply sends r's messages in order, partGap apart. It stops at the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"messwa/internal/config"
+	"messwa/internal/store"
 )
 
 // DeviceAccount is implemented by the runtime that owns this user's client.
@@ -21,6 +22,7 @@ type DeviceAccount interface {
 func (s *Server) BindAccount(id int64, device DeviceAccount) { s.boundUser = id; s.Device = device }
 func (s *Server) Scoped() bool                               { return s.boundUser > 0 }
 func (s *Server) Config() *config.Config                     { return s.cfg }
+func (s *Server) Store() *store.Store                        { return s.st }
 func (s *Server) checkAccount(id int64) error {
 	if s.boundUser > 0 && id != s.boundUser {
 		return errors.New("account mismatch")

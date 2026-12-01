@@ -90,8 +90,8 @@ func TestSellTaskMessagesBuyPosts(t *testing.T) {
 		if got := texts(sentTo(f.conn.messages(), late)); len(got) != 0 {
 			t.Fatalf("late poster was messaged while buyerA held the turn: %q", got)
 		}
-		// Once buyerA's 2-minute turn expires, the sweep resumes.
-		time.Sleep(payTurn - buyPostSweep + time.Second)
+		// Once buyerA's turn expires, the sweep resumes.
+		time.Sleep(payTurn + payGrace - buyPostSweep + time.Second)
 		settle()
 		if got := texts(sentTo(f.conn.messages(), late)); len(got) != 2 || got[0] != "have bakul non-veg lunch" {
 			t.Fatalf("late poster got %q", got)
@@ -210,6 +210,92 @@ func TestPoolMessagesBuyPostOnceAcrossLeaderChange(t *testing.T) {
 		}
 		if b := buyerState(t, f, second, buyerB); b.State != store.BuyerNegotiating {
 			t.Fatalf("new poster = %+v", b)
+		}
+	})
+}
+
+func TestBuyPostPriceCap(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		posted, floor, ceiling int
+		want                   string
+	}{
+		{"cap", 80, 80, 110, "90"}, {"ceiling", 80, 70, 85, "85"},
+		{"below floor", 80, 95, 110, ""}, {"no price", -1, 80, 110, "110"},
+		{"fixed too high", 80, 110, 110, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "data.db")
+			synctest.Test(t, func(t *testing.T) {
+				f := newSellFixture(t, path)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				now := time.Now()
+				slot, err := findSlot(f.cfg, f.date, "lunch")
+				if err != nil {
+					t.Fatal(err)
+				}
+				l := store.Listing{Seller: buyerA.String(), Kind: "buy", Meal: "lunch", MealSource: "named", MealDate: f.date, MealEnd: slot.End, Mess: "bakul", Price: tc.posted, Qty: 1, Text: "buy bakul lunch", Norm: "buy bakul lunch", FirstSeen: now, LastSeen: now}
+				if err := f.st.CreateListing(ctx, &l); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.st.AddPost(ctx, store.Post{Chat: f.group.String(), ID: "priced-buy", ListingID: l.ID, Sender: buyerA.String(), TS: now, Text: l.Text}); err != nil {
+					t.Fatal(err)
+				}
+				m := f.negotiatingManager(ctx, 90)
+				if _, err := m.Start(ctx, 0, f.date, "lunch", tc.floor, tc.ceiling, ""); err != nil {
+					t.Fatal(err)
+				}
+				settle()
+				got := texts(sentTo(f.conn.messages(), buyerA))
+				if tc.want == "" {
+					if len(got) != 0 {
+						t.Fatalf("got %q, wanted no outreach", got)
+					}
+					return
+				}
+				if len(got) < 2 || got[1] != tc.want {
+					t.Fatalf("got %q, wanted opening %s", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// The leader of a pool checks a priced buy post against the pool's floor,
+// not its own: a mate selling from 70 can take a buyer at 90.
+func TestPoolBuyPostCapUsesPoolFloor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.negotiatingManager(ctx, 90)
+		if _, err := m.Start(ctx, 0, f.date, "lunch", 100, 120, ""); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if _, err := m.Start(ctx, 0, f.date, "lunch#2", 70, 110, ""); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		now := time.Now()
+		slot, err := findSlot(f.cfg, f.date, "lunch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := store.Listing{Seller: buyerA.String(), Kind: "buy", Meal: "lunch", MealSource: "named", MealDate: f.date, MealEnd: slot.End, Mess: "bakul", Price: 80, Qty: 1, Text: "buy bakul lunch 80", Norm: "buy bakul lunch 80", FirstSeen: now, LastSeen: now}
+		if err := f.st.CreateListing(ctx, &l); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.st.AddPost(ctx, store.Post{Chat: f.group.String(), ID: "pool-priced-buy", ListingID: l.ID, Sender: buyerA.String(), TS: now, Text: l.Text}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(buyPostSweep)
+		settle()
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		if len(got) < 2 || got[1] != "90" {
+			t.Fatalf("poster got %q, wanted an opening of 90", got)
 		}
 	})
 }

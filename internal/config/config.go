@@ -2,7 +2,11 @@
 package config
 
 import (
+	"bytes"
+	"crypto/ecdh"
+	"encoding/base64"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -32,8 +36,10 @@ type Config struct {
 	DMs     DMs      `toml:"dms"`
 	MCP     MCP      `toml:"mcp"`
 	Dash    Dash     `toml:"dashboard"`
+	Push    Push     `toml:"push"`
 	Sales   Sales    `toml:"sales"`
 	Sell    Sell     `toml:"sell"`
+	Alerts  Alerts   `toml:"alerts"`
 
 	loc *time.Location
 	// pretend, when set, replaces loc: see SetLocation.
@@ -106,10 +112,28 @@ type Dash struct {
 	// sellers' phone numbers, so it must be loopback or a private address
 	// like a LAN or Tailscale IP; run refuses anything else.
 	Listen string `toml:"listen"`
+	// PublicURL is the base URL of the dashboard (for example,
+	// "https://mess.example.com"), used to build links in alert messages.
+	// When empty, alert links fall back to "http://" + Listen.
+	PublicURL string `toml:"public_url"`
 	// BeeperDB is Beeper Desktop or Server's index.db. When set, the
 	// dashboard links each copy of a post to that message in Beeper. It is
 	// only ever opened read-only.
 	BeeperDB string `toml:"beeper_db"`
+}
+
+// DefaultPushSubject is the default VAPID contact URI when [push] subject is
+// omitted. Apple's push service rejects localhost subjects.
+const DefaultPushSubject = "mailto:messwa@example.com"
+
+type Push struct {
+	// Optional P-256 VAPID key pair (base64url, unpadded). When both are
+	// empty, messwa generates a pair once and stores it in the database.
+	VAPIDPublic  string `toml:"vapid_public"`
+	VAPIDPrivate string `toml:"vapid_private"`
+	// Contact URI ("mailto:..." or "https://...") sent in VAPID JWTs.
+	// Apple's push service rejects localhost subjects.
+	Subject string `toml:"subject"`
 }
 
 type Sales struct {
@@ -177,8 +201,9 @@ func Default() *Config {
 			AdminsCount:  false,
 			Words:        []string{"sold", "done", "gone"},
 		},
-		DMs: DMs{Retention: duration{24 * time.Hour}},
-		MCP: MCP{Listen: "127.0.0.1:8766", TokenEnv: "MESSWA_MCP_TOKEN"},
+		DMs:  DMs{Retention: duration{24 * time.Hour}},
+		MCP:  MCP{Listen: "127.0.0.1:8766", TokenEnv: "MESSWA_MCP_TOKEN"},
+		Push: Push{Subject: DefaultPushSubject},
 		Sell: Sell{
 			PostGap:   duration{3 * time.Second},
 			ShowPrice: true,
@@ -200,6 +225,7 @@ func Default() *Config {
 			// amount; the 17 Nov dinner buyer paid and got no QR.
 			AcceptUnreadablePayments: true,
 		},
+		Alerts: defaultAlerts(),
 	}
 }
 
@@ -223,7 +249,80 @@ func (c *Config) validate() error {
 	if err := c.validateSell(); err != nil {
 		return err
 	}
+	if err := c.validateDash(); err != nil {
+		return err
+	}
+	if err := c.validateAlerts(); err != nil {
+		return err
+	}
+	if err := c.validatePush(); err != nil {
+		return err
+	}
 	return validateSeasons(c.Seasons)
+}
+
+func (c *Config) validatePush() error {
+	p := &c.Push
+	p.VAPIDPublic = strings.TrimSpace(p.VAPIDPublic)
+	p.VAPIDPrivate = strings.TrimSpace(p.VAPIDPrivate)
+	p.Subject = strings.TrimSpace(p.Subject)
+	if p.Subject == "" {
+		p.Subject = DefaultPushSubject
+	}
+	switch {
+	case strings.HasPrefix(p.Subject, "mailto:"):
+		addr := strings.TrimPrefix(p.Subject, "mailto:")
+		local, domain, ok := strings.Cut(addr, "@")
+		if !ok || local == "" || domain == "" || strings.ContainsAny(addr, " \t\r\n") {
+			return fmt.Errorf("push.subject: invalid mailto address %q", p.Subject)
+		}
+	case strings.HasPrefix(p.Subject, "https://"):
+		u, err := url.Parse(p.Subject)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("push.subject: invalid https URL %q", p.Subject)
+		}
+	default:
+		return fmt.Errorf("push.subject must start with mailto: or https://")
+	}
+	if (p.VAPIDPublic == "") != (p.VAPIDPrivate == "") {
+		return fmt.Errorf("push: set both vapid_public and vapid_private, or neither")
+	}
+	if p.VAPIDPublic != "" {
+		pubBytes, err := decodeBase64URL(p.VAPIDPublic)
+		if err != nil {
+			return fmt.Errorf("push.vapid_public: %w", err)
+		}
+		pubKey, err := ecdh.P256().NewPublicKey(pubBytes)
+		if err != nil {
+			return fmt.Errorf("push.vapid_public: invalid P-256 public key: %w", err)
+		}
+		privBytes, err := decodeBase64URL(p.VAPIDPrivate)
+		if err != nil {
+			return fmt.Errorf("push.vapid_private: %w", err)
+		}
+		if len(privBytes) == 0 || len(privBytes) > 32 {
+			return fmt.Errorf("push.vapid_private: invalid P-256 private key length")
+		}
+		var padded [32]byte
+		copy(padded[32-len(privBytes):], privBytes)
+		privKey, err := ecdh.P256().NewPrivateKey(padded[:])
+		if err != nil {
+			return fmt.Errorf("push.vapid_private: invalid P-256 private key: %w", err)
+		}
+		if !bytes.Equal(privKey.PublicKey().Bytes(), pubKey.Bytes()) {
+			return fmt.Errorf("push: vapid_public does not match vapid_private")
+		}
+		p.VAPIDPublic = base64.RawURLEncoding.EncodeToString(pubKey.Bytes())
+		p.VAPIDPrivate = base64.RawURLEncoding.EncodeToString(privBytes)
+	}
+	return nil
+}
+
+func decodeBase64URL(s string) ([]byte, error) {
+	if b, err := base64.RawURLEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.URLEncoding.DecodeString(s)
 }
 
 func (c *Config) validateSell() error {
@@ -250,6 +349,9 @@ func (c *Config) validateSell() error {
 	}
 	if _, err := ParseUPI(s.UPI); err != nil {
 		return fmt.Errorf("sell.upi: %w", err)
+	}
+	if _, err := ParsePayeeName(s.PayeeName); err != nil {
+		return fmt.Errorf("sell.payee_name: %w", err)
 	}
 	return ValidateRepost(s.RepostMessages, s.RepostListings, s.MaxReposts, "sell.")
 }

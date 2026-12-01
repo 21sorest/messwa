@@ -5,6 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
+
+	"messwa/internal/store"
 )
 
 func TestHaggleWalk(t *testing.T) {
@@ -165,6 +169,32 @@ func TestHaggleDecide(t *testing.T) {
 			[]string{"60", "AGREE 180"}},
 		{"an offer over 3x the max goes to you", 30, 60, 50, []string{"price?", "181"},
 			[]string{"60", "PARK"}},
+		{"multi-meal offer goes to you instead of agreeing for one", 50, 75, 60, []string{"120 for both ?"},
+			[]string{"PARK"}},
+		{"multi-meal digit offer goes to you", 50, 75, 60, []string{"2 meals for 120"},
+			[]string{"PARK"}},
+		{"complaint naming the ask lowers instead of agreeing", 50, 60, 60, []string{"price?", "60 is too much"},
+			[]string{"60", "60 / final offer"}},
+		{"hello after price does not lower the ask", 30, 60, 50, []string{"price?", "Hello"},
+			[]string{"60", "60, want it?"}},
+		{"bare ok after a huge floor gap confirms once before agreeing", 90, 125, 90, []string{"How much", "50?", "Okay", "Okay"},
+			[]string{"125", "90 / final offer", "90, want it?", "AGREE 90"}},
+		{"bare ok after a huge floor gap lets buyer decline cleanly", 90, 125, 90, []string{"How much", "50?", "Okay", "No"},
+			[]string{"125", "90 / final offer", "90, want it?", "PASS"}},
+		{"bare ok after a small floor gap still agrees at once", 25, 30, 25, []string{"How much", "20?", "Ok"},
+			[]string{"30", "25 / final offer", "AGREE 25"}},
+		{"bare ok after a ₹20 floor gap still agrees at once", 120, 140, 120, []string{"How much", "100?", "Ok"},
+			[]string{"140", "120 / final offer", "AGREE 120"}},
+		{"polite dismissal after lowest passes cleanly", 30, 40, 30, []string{"15?", "Np"},
+			[]string{"30 / final offer", "PASS"}},
+		{"no worries with market complaint after lowest passes cleanly", 50, 65, 50, []string{"20?", "no worries thanks many are selling at low prices"},
+			[]string{"50 / final offer", "PASS"}},
+		{"oops after lowest passes cleanly", 105, 110, 105, []string{"80?", "Oops"},
+			[]string{"105 / final offer", "PASS"}},
+		{"got it sry ends without a counter", 75, 100, 80, []string{"price?", "Got it sry"},
+			[]string{"100", "PASS"}},
+		{"buying another for a friend stays in the chat", 50, 75, 50, []string{"price?", "Bruh i bought mine for 50\nI want another for a friend though", "Can you give it for 50"},
+			[]string{"75", "kadamba veg lunch for 75", "AGREE 50"}},
 	}
 	for _, c := range cases {
 		h := newHaggle(c.min, c.max, c.median, true, true, end, testLines("veg", ""))
@@ -298,5 +328,31 @@ func TestCombineIntentsMeals(t *testing.T) {
 	}
 	if in := combineIntents([]string{"bf?", "or lunch"}); in.wantsOtherMeal("lunch") {
 		t.Errorf("bf then lunch = %v", in.meals)
+	}
+}
+
+// A buy poster saved at 90 opens at the floor once it rises to 95 before
+// their turn, so the claim is not rejected and the session doesn't stall.
+func TestHaggleSavedAskBelowRaisedFloor(t *testing.T) {
+	end := time.Now().Add(4 * time.Hour)
+	h := newHaggle(95, 110, 0, false, false, end, testLines("veg", ""))
+	s := h.decide(haggleState{ask: 90}, intent{kind: intentOpener}, time.Now(), false)
+	if s.next.ask != 95 {
+		t.Fatalf("opening ask = %d, want 95", s.next.ask)
+	}
+}
+
+// A buyer whose session exists before their first price opens at the max
+// as it is then, not as it was when the session was made.
+func TestUnpricedSessionOpensAtLiveMax(t *testing.T) {
+	end := time.Now().Add(4 * time.Hour)
+	n := &negotiation{sessions: map[types.JID]*session{}, h: newHaggle(70, 110, 0, false, false, end, testLines("veg", ""))}
+	ss := n.sessionLocked(buyerA)
+	n.h = n.h.withRange(70, 130)
+	if s := n.h.decide(ss.hs, intent{kind: intentOpener}, time.Now(), false); s.next.ask != 130 {
+		t.Fatalf("opening ask = %d, want 130", s.next.ask)
+	}
+	if hs := haggleFromStore(store.Negotiation{}, 110); hs.ask != 0 {
+		t.Fatalf("restored unpriced ask = %d, want 0", hs.ask)
 	}
 }

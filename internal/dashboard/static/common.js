@@ -27,7 +27,10 @@ const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 function keepScroll(fn) {
   if (window.scrollY <= 0) return fn();
   const fixed = (n) => { for (; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false; };
-  const hit = document.elementsFromPoint(innerWidth / 2, 1).find((n) => !fixed(n));
+  // Probe just under the sticky shell bar, not the bar itself.
+  const bar = document.querySelector('.shell');
+  const y = Math.max(1, Math.ceil(bar ? bar.getBoundingClientRect().bottom : 0) + 1);
+  const hit = document.elementsFromPoint(innerWidth / 2, y).find((n) => !fixed(n) && !n.closest('.shell'));
   const pins = [];
   for (let n = hit; n && n !== document.body; n = n.parentElement) {
     if (n.id) pins.push([n, n.getBoundingClientRect().top]);
@@ -240,6 +243,21 @@ const ART = {
     '............',
     '............',
   ], { c: '#5be37a' }],
+  // Two sheets, the front one over the back. It takes the button's colour.
+  copy: [[
+    '............',
+    '.cccccc.....',
+    '.c....c.....',
+    '.c..cccccc..',
+    '.c..c....c..',
+    '.c..c....c..',
+    '.cccc....c..',
+    '....c....c..',
+    '....c....c..',
+    '....cccccc..',
+    '............',
+    '............',
+  ], { c: 'currentColor' }],
   chart: [[
     '............',
     '..........bb',
@@ -270,7 +288,30 @@ const ART = {
   ], { a: '#dfe4f2' }],
 };
 ART.prev = [ART.next[0].map((r) => [...r].reverse().join('')), ART.next[1]];
+// A boiled egg, for meal extras (Kadamba's dinner eggs) sold apart from the meal.
+ART.egg = [[
+  '...oo...',
+  '..owwo..',
+  '.owwwwo.',
+  '.owhwwo.',
+  'owhwwwso',
+  'owwwwwso',
+  'owwwwsso',
+  '.owwsso.',
+  '..oooo..',
+], { o: '#8a6d3b', w: '#fff3d6', h: '#ffffff', s: '#e3c48c' }];
 const icon = (name) => pix(ART[name][0], ART[name][1]);
+// extraIcon is the mark for a registered extra. Eggs are the only extra the
+// mess sells today, so every extra gets the egg.
+const extraIcon = () => icon('egg');
+// extraWord names count of an extra: "1 egg", "3 eggs", or "2× Omelette Full"
+// for multi-word items so they don't get an awkward trailing "s".
+const extraWord = (name, n) => {
+  const raw = (name || 'extra').trim();
+  if (raw.includes(' ')) return n === 1 ? `1 ${raw}` : `${n}× ${raw}`;
+  const w = raw.toLowerCase();
+  return `${n} ${n === 1 || /s$/.test(w) ? w : w + 's'}`;
+};
 
 function mealsAllIcon(meals = MEALS) {
   const sub = meals.map((m, i) => {
@@ -352,8 +393,8 @@ const messColor = (m) => (MESS[m] || {}).color || '#9aa3b5';
 const messIcon = (m) => (ART[m] ? icon(m) : pix(['xxxx', 'xxxx', 'xxxx', 'xxxx'], { x: messColor(m) }));
 const MEALS = ['breakfast', 'lunch', 'snacks', 'dinner'];
 const DIETS = ['all', 'veg', 'nonveg', 'egg'];
-const DIET_LABEL = { all: 'All', veg: 'Veg', nonveg: 'Non-veg', egg: 'Egg' };
-const DIET_COLOR = { veg: 'ca', nonveg: 'cc', egg: 'c6' };
+const DIET_LABEL = { all: 'All', veg: 'Veg', nonveg: 'Non-veg', egg: 'Egg', extra: 'Extra' };
+const DIET_COLOR = { veg: 'ca', nonveg: 'cc', egg: 'c6', extra: 'c6' };
 
 // ---------- tooltip engine ----------
 
@@ -592,7 +633,8 @@ function priceRange(o) {
 // to the sign-in page, which brings it back here afterwards.
 function toLogin() {
   const next = location.pathname.split('/').pop();
-  location.href = 'login.html' + (next && next !== 'index.html' && next !== 'login.html' ? `?next=${encodeURIComponent(next)}` : '');
+  // The hash goes along; login.js keeps only a safe #attn-<id>.
+  location.href = 'login.html' + (next && next !== 'index.html' && next !== 'login.html' ? `?next=${encodeURIComponent(next)}` : '') + location.hash;
 }
 
 let mePromise = null;
@@ -626,13 +668,100 @@ async function send(method, path, body) {
   return data;
 }
 
-// userLink fills the header's account link with the user's name.
-function userLink(m) {
-  const a = $('accountLink');
-  if (!a) return;
-  a.replaceChildren(el('span', '', ''), m.name);
-  a.firstChild.append(svgEl(icon('paper')));
-  a.title = m.role === 'admin' ? 'Your account (admin)' : 'Your account';
+// saveSettings runs settings writes one at a time. PUT api/settings
+// replaces every value, so the settings page and its Notifications card
+// each build their write inside fn, after any earlier write has landed.
+let settingsQueue = Promise.resolve();
+function saveSettings(fn) {
+  const run = settingsQueue.then(fn, fn);
+  settingsQueue = run.catch(() => {});
+  return run;
+}
+
+// isOwnRegistration says whether reg is this dashboard's service worker:
+// its scope is the dashboard's own (base is the page's base URL) and its
+// worker runs our sw.js. getRegistration alone can return another app's
+// worker on the same site, one scoped to / when the dashboard lives under
+// a path, and that app's push subscription must never be touched here.
+// ISOWN-START
+function isOwnRegistration(reg, base) {
+  if (!reg) return false;
+  const w = reg.active || reg.waiting;
+  return reg.scope === new URL('./', base).href && !!w && w.scriptURL === new URL('sw.js', base).href;
+}
+// ISOWN-END
+
+// ownRegistration is this dashboard's registration, or null.
+async function ownRegistration() {
+  if (!('serviceWorker' in navigator)) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return isOwnRegistration(reg, document.baseURI) ? reg : null;
+}
+
+// checkPush makes sure this browser only gets push alerts for the account
+// signed in here. If the browser has a subscription, the server is asked
+// whether it belongs to this user; if it belonged to someone else the
+// server drops it. When the answer is no (or there's no active session),
+// the browser unsubscribes too, so nothing for another account can reach
+// it. It resolves to {sub, mine}: sub is the subscription left (or null),
+// mine is false when it was dropped and null when the check couldn't run.
+// Pages share one check per load; force runs it again.
+let pushCheck = null;
+function checkPush(force) {
+  if (!pushCheck || force) pushCheck = (async () => {
+    if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined') return { sub: null, mine: null };
+    const reg = await ownRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return { sub: null, mine: null };
+    let mine = null;
+    let devices = 0;
+    try {
+      const m = await fetch('api/me', { cache: 'no-store' });
+      if (m.status === 401 || m.status === 403) mine = false;
+      else if (m.ok) {
+        const r = await fetch('api/push/check', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': (await m.json()).csrf },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          mine = !!d.subscribed;
+          devices = d.devices || 0;
+        } else if (r.status === 401 || r.status === 403) mine = false;
+      }
+    } catch { /* offline: leave it, the next load checks again */ }
+    if (mine !== false) return { sub, mine, devices };
+    await sub.unsubscribe().catch(() => {});
+    if ('clearAppBadge' in navigator) navigator.clearAppBadge().catch(() => {});
+    return { sub: null, mine: false, devices };
+  })().catch(() => ({ sub: null, mine: null }));
+  return pushCheck;
+}
+// Every signed-in page checks once as it loads. The sign-in page checks
+// right after signing in instead (login.js).
+if (typeof document !== 'undefined' && !/\/(login|signup)\.html$/.test(location.pathname)) {
+  document.addEventListener('DOMContentLoaded', () => { checkPush(); });
+}
+
+// signOut ends the session. It first stops push alerts on this browser so
+// the next person to sign in here doesn't get them. That part gives up
+// after a few seconds; signing out never waits on it.
+async function signOut() {
+  const dropPush = (async () => {
+    if (!('serviceWorker' in navigator)) return;
+    const reg = await ownRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) return;
+    // Unsubscribe here first: that alone stops the alerts. Telling the
+    // server is tidy-up and may be cut short.
+    const endpoint = sub.endpoint;
+    await sub.unsubscribe().catch(() => {});
+    await send('DELETE', 'api/push', { endpoint }).catch(() => {});
+  })().catch(() => {});
+  await Promise.race([dropPush, new Promise((r) => setTimeout(r, 3000))]);
+  try { await send('POST', 'api/logout'); } finally { location.href = 'login.html'; }
 }
 
 // The shared credit keeps every dashboard page in the same pixel style.

@@ -623,7 +623,7 @@ func TestNegotiationNoReviveAfterSold(t *testing.T) {
 		f.conn.emit(dm(buyerA, "hello?"))
 		settle()
 		toA := texts(sentTo(f.conn.messages(), buyerA))[before:]
-		if len(toA) != 1 || toA[0] != "sorry, sold" {
+		if len(toA) != 1 || !isSold(f.cfg, toA[0]) {
 			t.Fatalf("A got %q", toA)
 		}
 		if b := buyerState(t, f, id, buyerA); b.State != store.BuyerToldSold {
@@ -1173,8 +1173,8 @@ func TestNegotiationResumesPausedBuyersAfterHolderTimesOut(t *testing.T) {
 			t.Fatalf("B got %q while A held the turn", toB)
 		}
 
-		// A lets the 2-minute turn expire; B immediately wakes up and is asked to pay 50.
-		time.Sleep(payTurn + time.Second)
+		// A lets their turn expire; B immediately wakes up and is asked to pay 50.
+		time.Sleep(payTurn + payGrace + time.Second)
 		settle()
 		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerTimedOut {
 			t.Fatalf("A = %+v", a)
@@ -1217,7 +1217,7 @@ func TestNegotiationPausedTimersFrozenDuringTurn(t *testing.T) {
 		time.Sleep(nudgeAfter / 2)
 		synctest.Wait()
 
-		// A reserves the meal for the full 2-minute payment turn (longer than
+		// A reserves the meal for the full payment turn (longer than
 		// both nudgeAfter and NegotiationSilence).
 		f.conn.emit(f.reply(buyerA, "40?"))
 		settle()
@@ -1231,7 +1231,7 @@ func TestNegotiationPausedTimersFrozenDuringTurn(t *testing.T) {
 		}
 
 		// A's turn expires; B still has ~30s left before their nudge fires.
-		time.Sleep(10 * time.Second)
+		time.Sleep(payGrace + 10*time.Second)
 		synctest.Wait()
 		if toB := texts(sentTo(f.conn.messages(), buyerB)); len(toB) != 1 {
 			t.Fatalf("B was nudged too early after unpause: %q", toB)
@@ -1239,7 +1239,7 @@ func TestNegotiationPausedTimersFrozenDuringTurn(t *testing.T) {
 		// Once the remaining half of nudgeAfter passes, the nudge fires.
 		time.Sleep(nudgeAfter / 2)
 		synctest.Wait()
-		if toB := texts(sentTo(f.conn.messages(), buyerB)); !slices.Equal(toB, []string{"60", "yes or no?"}) {
+		if toB := texts(sentTo(f.conn.messages(), buyerB)); !slices.Equal(toB, []string{"60", "40"}) {
 			t.Fatalf("B got %q after unpause", toB)
 		}
 	})

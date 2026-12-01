@@ -111,6 +111,19 @@ func TestQuantityAndNoise(t *testing.T) {
 	if _, ok := Price(Prepare("Sell yukthar dinner x3")); ok {
 		t.Error("x3 is a quantity, not a price")
 	}
+	for _, s := range []string{"WTB Bakul lunch at 12:30", "WTB Bakul lunch @12:30", "WTB Bakul lunch at 12:30pm", "need lunch 1:15 p.m."} {
+		if p, ok := Price(Prepare(s)); ok {
+			t.Errorf("%q: a time is not a price, got %d", s, p)
+		}
+	}
+	for _, s := range []string{"sell bakul lunch @40 by 12:30pm", "WTB Bakul lunch x 2 12:30pm ₹40", "@12:30 2 meals ₹40"} {
+		if p, ok := Price(Prepare(s)); !ok || p != 40 {
+			t.Errorf("%q = %d, %v, want 40", s, p, ok)
+		}
+	}
+	if p, ok := Price(Prepare("sell bakul lunch 12:30 40")); !ok || p != 40 {
+		t.Errorf("price after a time = %d, %v", p, ok)
+	}
 	if Prepare("bfast").Has("bf") {
 		t.Error("Has must match whole words")
 	}

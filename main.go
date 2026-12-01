@@ -32,8 +32,10 @@ import (
 	"messwa/internal/ingest"
 	"messwa/internal/logfile"
 	"messwa/internal/mcpserver"
+	"messwa/internal/notify"
 	"messwa/internal/store"
 	"messwa/internal/wa"
+	"messwa/internal/webpush"
 )
 
 const usage = `usage: messwa [-config config.toml] <command>
@@ -75,6 +77,9 @@ inspection (read the database only, safe while run is up):
                                 serve the dashboard alone (run serves it too)
 
 development:
+  read-payment [-upi ID] [-name NAME] [-models M,...] (IMAGE... | -serve [-listen ADDR,...])
+                                read UPI payment screenshots with Gemini (needs GEMINI_API_KEY)
+                                and print the amount, payee and UTR it sees; -serve gives an upload page
   mockchat [-listen addr] [-upi ID]
                                 chat with the bot as pretend buyers in a WhatsApp-like page;
                                 real sell tasks, fake WhatsApp, a throwaway database
@@ -90,6 +95,14 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// read-payment needs no config, state or log, so it runs anywhere.
+	if flag.Arg(0) == "read-payment" {
+		if err := readPayment(ctx, os.Stdout, flag.Args()[1:]); err != nil {
+			fatal(err)
+		}
+		return
+	}
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
@@ -409,6 +422,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	hub := dashboard.NewHub()
 	manager := &deviceAccounts{ctx: ctx, cfg: cfg, log: log, st: st, acc: acc, hub: hub, users: map[int64]*deviceAccount{}}
 	defer manager.close()
+	registerWebPushChannel(ctx, cfg, st, log, manager)
 	acc.OnDecision(manager.decided)
 	users, err := acc.List(ctx)
 	if err != nil {
@@ -453,7 +467,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	ms.AccountServer = manager.server
 	go reloadSettings(ctx, log, ms)
 	if dashLn != nil {
-		go serve(ctx, log, dashLn, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server))
+		go serve(ctx, log, dashLn, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server, screenshotReader() != nil))
 		log.Info("serving dashboard", "url", "http://"+cfg.Dash.Listen+"/")
 	}
 	// Tokenless requests act as the owner, as before accounts, but only on
@@ -480,6 +494,30 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// registerWebPushChannel builds one shared Web Push sender from the root store
+// and registers a per-account channel factory on manager. Bad push config is
+// logged so startup continues without Web Push.
+func registerWebPushChannel(ctx context.Context, cfg *config.Config, st *store.Store, log *slog.Logger, manager *deviceAccounts) {
+	sender, err := webpush.New(ctx, cfg.Push, st)
+	if err != nil {
+		log.Warn("web push disabled; bad push config", "err", err)
+		return
+	}
+	sender.SetLogger(log)
+	if webpush.VAPIDDiffersFromStore(ctx, cfg.Push, st) {
+		log.Warn("configured [push] VAPID keys differ from the pair stored in the database; using the configured keys. Browsers subscribed with the old key sign up again when they open settings")
+	}
+	manager.extraChannels = append(manager.extraChannels, webPushChannelFactory(manager, sender))
+}
+
+func webPushChannelFactory(manager *deviceAccounts, sender notify.WebPushSender) func(userID int64, cfg *config.Config, st *store.Store) notify.Channel {
+	return func(userID int64, _ *config.Config, _ *store.Store) notify.Channel {
+		return notify.NewWebPushChannel(sender, func(ctx context.Context) int {
+			return manager.attentionCount(ctx, userID)
+		})
+	}
 }
 
 // serve runs an HTTP server on ln until ctx ends.
@@ -541,7 +579,7 @@ func dashboardCmd(ctx context.Context, cfg *config.Config, log *slog.Logger, arg
 	hub := dashboard.NewHub()
 	manager := &deviceAccounts{ctx: ctx, cfg: cfg, log: log, st: st, acc: acc, hub: hub, users: map[int64]*deviceAccount{}, readOnly: true, clock: ms.Now}
 	defer manager.close()
-	return serve(ctx, log, ln, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server))
+	return serve(ctx, log, ln, dashboard.AccountHandler(cfg, ms, hub, acc, manager.server, screenshotReader() != nil))
 }
 
 // openAccounts opens the account service and moves MESS_API_KEY onto the

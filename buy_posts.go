@@ -8,6 +8,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 
+	"messwa/internal/classify"
 	"messwa/internal/config"
 	"messwa/internal/store"
 )
@@ -95,7 +96,7 @@ func (m *sellManager) sweepBuyPosts(ctx context.Context, t store.SellTask, s *sa
 			return sent
 		}
 		l := ls[i]
-		if !buyPostMatches(l, t.Date, s.mess, s.diet) {
+		if !buyPostMatchesForExtra(l, t.Date, s.mess, s.diet, s.extra) {
 			continue
 		}
 		// Leave room for the buyers' replies, as reposts do.
@@ -116,12 +117,31 @@ func (m *sellManager) sweepBuyPosts(ctx context.Context, t store.SellTask, s *sa
 // at mess with diet. The post must name mess; one that names no diet takes
 // any.
 func buyPostMatches(l store.Listing, date, mess, diet string) bool {
+	return buyPostMatchesForExtra(l, date, mess, diet, "")
+}
+
+// buyPostMatchesForExtra matches buy posts for a meal or a separately sold
+// extra. An extra task only matches buy posts that explicitly name that extra,
+// never a generic meal buy post.
+func buyPostMatchesForExtra(l store.Listing, date, mess, diet, extra string) bool {
 	switch {
 	case l.MealDate != date, l.Deleted, l.SoldText, l.SoldReact, l.Closed:
 		return false
 	case mess == "" || l.Mess != mess:
 		return false
-	case l.Diet != "" && diet != "" && l.Diet != diet:
+	}
+	if extra != "" {
+		if l.Diet != "" && l.Diet != "egg" && l.Diet != "extra" {
+			return false
+		}
+		t := classify.Prepare(l.Text)
+		kws := extraKeywords(extra)
+		return t.Has(kws...) && !extraNegated(t, kws)
+	}
+	if l.Diet == "extra" {
+		return false
+	}
+	if l.Diet != "" && diet != "" && l.Diet != diet {
 		return false
 	}
 	return true
@@ -130,6 +150,19 @@ func buyPostMatches(l store.Listing, date, mess, diet string) bool {
 // messageBuyPost queues l's poster after a private reply to their post. It
 // reports whether the reply went out.
 func (m *sellManager) messageBuyPost(ctx context.Context, t store.SellTask, s *sale, gate *taskGate, queue *offerQueue, rule store.SoldRule, l store.Listing) bool {
+	// Use the live range, including edits made since the task started and
+	// the pool's range when this task leads one.
+	_, lo, hi, err := m.liveRange(ctx, t.ID)
+	if err != nil {
+		return false
+	}
+	price := int(hi / 100)
+	if l.Price >= 0 {
+		price = min(price, l.Price+10)
+		if int64(price)*100 < lo {
+			return false
+		}
+	}
 	peer, alt := m.posterJIDs(ctx, l)
 	if peer.IsEmpty() || queue.has(peer) {
 		return false
@@ -165,13 +198,19 @@ func (m *sellManager) messageBuyPost(ctx context.Context, t store.SellTask, s *s
 	if !ok {
 		return false
 	}
-	text := s.lines(types.EmptyJID).forBuyer(l.SellerName).have(int(t.MaxPaise / 100))[0]
+	text := s.lines(types.EmptyJID).forBuyer(l.SellerName).have(price)[0]
 	sent := false
 	chat := peer
 	if !alt.IsEmpty() {
 		chat = alt
 	}
 	queue.addAfter(peer, chat, l.SellerName, func() bool {
+		if queue.opening != nil && !queue.opening(peer, price) {
+			if _, err := m.st.MoveSellTaskBuyer(context.WithoutCancel(ctx), t.ID, peer.String(), store.BuyerQueued, store.BuyerSkipped, "", time.Time{}); err != nil {
+				m.log.Warn("could not drop a buyer whose price was not saved", "task", t.ID, "buyer", peer, "err", err)
+			}
+			return false
+		}
 		_, err := gate.send(ctx, peer, quotedReply(text, post))
 		if err != nil {
 			m.log.Warn("could not message someone with a buy post", "task", t.ID, "buyer", peer, "err", err)

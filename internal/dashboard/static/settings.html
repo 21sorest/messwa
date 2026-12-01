@@ -5,237 +5,156 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0d12">
-<title>Settings · Mess Auction House</title>
+<title>Settings · messwa</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="messwa">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="preload" href="silkscreen-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="account.css">
 <link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="notify.css">
 <script src="common.js" defer></script>
+<script src="shell.js" defer></script>
+<script src="settings-logic.js" defer></script>
+<script src="settings-kit.js" defer></script>
 <script src="settings.js" defer></script>
+<script src="badge.js" defer></script>
+<script src="notify.js" defer></script>
 </head>
-<body>
+<body data-page="settings">
 <div class="app account settings">
-  <header class="top">
-    <div class="brand">
-      <span class="logo" id="logo"></span>
-      <div>
-        <h1>Settings</h1>
-        <p class="sub" id="role">&nbsp;</p>
-      </div>
-      <nav class="navs" aria-label="Pages">
-        <a class="nav-link" href="./" title="Back to the listings"><span id="navIcon"></span>Auction house</a>
-      </nav>
-    </div>
-  </header>
+  <div class="page-head">
+    <h1 class="page-title">Settings</h1>
+  </div>
 
-  <div class="set-body">
-  <nav class="set-tabs" id="tabs" aria-label="Settings sections" hidden>
-    <button class="set-tab on" type="button" data-pane="you">You</button>
-    <button class="set-tab" type="button" data-pane="offer" data-mine hidden>Offer</button>
-    <button class="set-tab" type="button" data-pane="repost" data-mine hidden>Repost</button>
-    <button class="set-tab" type="button" data-pane="buyers" data-mine hidden>Buyers</button>
-    <button class="set-tab" type="button" data-pane="messages" data-mine hidden>Messages</button>
-    <button class="set-tab" type="button" data-pane="market" data-admin hidden title="Admins only">Market<span class="crown" aria-hidden="true">👑</span></button>
-    <button class="set-tab" type="button" data-pane="calendar" data-admin hidden title="Admins only">Calendar<span class="crown" aria-hidden="true">👑</span></button>
-  </nav>
-  <div class="set-main">
+  <div class="set-main" id="main" hidden>
 
-  <section class="pane on" id="you">
-    <div class="box list">
-      <div class="row"><div class="lbl">Open chats in</div><div class="pick inline" id="via" role="radiogroup" aria-label="Messaging app"></div></div>
-      <p class="s-hint via-note" id="viaNote" hidden>Beeper only opens on desktop, so this device uses WhatsApp.</p>
-    </div>
-    <div class="master" data-mine hidden>
-      <span class="ic" aria-hidden="true">🍪</span>
-      <div class="lbl">Hide snacks<small>Board, sales and MCP skip snacks; dinner comes after lunch</small></div>
-      <button class="tg" type="button" data-key="hide_snacks" aria-label="Hide snacks"></button>
-    </div>
-    <div class="master">
-      <span class="ic" aria-hidden="true">🧩</span>
-      <div class="lbl">Home page<small>Pick which widgets the home page shows, and in what order</small></div>
-      <a class="btn home-edit-link" href="./#edit-home">✎ Edit home</a>
-    </div>
-    <div class="tiles">
-      <a class="box tile" href="account.html"><span class="ic" aria-hidden="true">🔑</span><div><b id="keyState">…</b><small>Mess API key</small></div></a>
-      <a class="box tile" href="account.html"><span class="ic" aria-hidden="true">🤖</span><div><b id="tokState">…</b><small>MCP tokens</small></div></a>
-      <a class="box tile" href="account.html"><span class="ic" aria-hidden="true">🔒</span><div><b>Change</b><small>Password</small></div></a>
-    </div>
+  <section class="box lib" aria-label="How messwa sells for you">
+    <p class="lib-s" id="lib">
+      Post my meals in <span class="nb"><button class="blank" type="button" data-pick="groups" id="bGroups"></button>,</span>
+      going up <span class="nb"><button class="blank" type="button" data-pick="listAt" id="bListAt"></button>.</span>
+      Sell to <span class="nb"><button class="blank" type="button" data-pick="buyers" id="bBuyers"></button>,</span>
+      <span class="nb"><button class="blank" type="button" data-pick="handoff" id="bHandoff"></button>,</span>
+      and haggle <span class="nb"><button class="blank" type="button" data-pick="haggle" id="bHaggle"></button>.</span>
+      Take payment by <span class="nb"><button class="blank" type="button" data-pick="paid" id="bPaid"></button>
+      <button class="blank shield-b" type="button" data-pick="paid" id="bTrust" aria-label="Payment checks"></button>.</span>
+      <span>Repost <span class="nb"><button class="blank" type="button" data-pick="repost" id="bRepost"></button>.</span></span>
+    </p>
   </section>
 
-  <section class="pane" id="offer">
-    <div class="master">
-      <span class="ic" aria-hidden="true">🤖</span>
-      <div class="lbl">Sell tasks over MCP<small>Agents can post offers and sell for you</small></div>
-      <button class="tg" type="button" data-key="mcp.sell_tasks" aria-label="Sell tasks over MCP"></button>
-    </div>
-    <div class="box">
-      <div class="h">Preview<span class="sp"></span><span class="tag gold" id="groupCount"></span></div>
-      <div class="chat">
-        <div class="bub ghost"><i>Asha</i>sell palash lunch 40<span class="t">11:52</span></div>
-        <div class="bub me"><i>You</i><span id="preview"></span><span class="t">11:58 ✓✓</span></div>
-      </div>
-    </div>
-    <div class="box">
-      <div class="h">Post in<span class="sp"></span>
-        <div class="pick mini" id="groupMode" role="radiogroup" aria-label="How groups are picked"></div>
-      </div>
-      <div class="chips" id="groups"></div>
-      <div class="row">
-        <div class="lbl">Gap between groups</div>
-        <div class="sl"><input type="range" min="3" max="60" step="1" id="postGap" aria-label="Gap between groups"><span class="val" id="postGapV"></span></div>
-      </div>
-    </div>
-    <div class="grid2">
-      <div class="box row"><div class="lbl">💰 Show price</div><button class="tg" type="button" data-key="sell.show_price" aria-label="Show price"></button></div>
-      <div class="box row"><div class="lbl">🍳 List extras</div><button class="tg" type="button" data-key="sell.mention_extras" aria-label="List extras"></button></div>
-    </div>
-    <div class="master">
-      <span class="ic" aria-hidden="true">🧾</span>
-      <div class="lbl">Monthly target<small>Sales bar goal when the portal bill can't be read</small></div>
-      <span class="dim">₹</span><input class="num-in" type="number" min="0" step="1" data-key="sales.monthly_fee" aria-label="Monthly target in rupees">
-    </div>
-    <div class="box">
-      <div class="h">Selling ahead</div>
-      <div class="row">
-        <div class="lbl">⏰ Offer goes up<small>Sell a meal before it starts and the offer waits till then. It sells till the meal ends.</small></div>
-        <span class="val" id="listAtV"></span>
-      </div>
-      <div class="sl wide"><span class="dim">-30m</span><input type="range" min="-30" max="90" step="5" id="listAt" aria-label="When a scheduled offer goes up, from the meal's start"><span class="dim">+1h 30m</span></div>
-    </div>
-    <div class="master">
-      <span class="ic" aria-hidden="true">🍱</span>
-      <div class="lbl">Sell reminders<small>The board asks you to sell your next meal</small></div>
-      <button class="tg" type="button" data-key="sell.nudge" aria-label="Sell reminders"></button>
-    </div>
-  </section>
+  <!-- Pickers: one opens under the blank that was tapped. -->
+  <div class="pop" id="pop-groups" popover>
+    <div class="pop-h">Groups<span class="sp"></span><div class="pick mini" id="groupMode" role="radiogroup" aria-label="How groups are picked"></div></div>
+    <div class="chips" id="groups"></div>
+  </div>
 
-  <section class="pane" id="repost">
-    <div class="master">
-      <span class="ic" aria-hidden="true">🔁</span>
-      <div class="lbl">Repost when buried<small>Never within 5 min, never in a meal's last 15</small></div>
-      <button class="tg" type="button" data-key="sell.repost" aria-label="Repost when buried"></button>
+  <div class="pop wide" id="pop-listAt" popover>
+    <div class="pop-h">Offer goes up<span class="sp"></span><b class="val" id="listAtV"></b></div>
+    <div class="strip" id="strip" role="slider" tabindex="0" aria-label="When an offer made ahead goes up">
+      <div class="strip-axis" id="stripAxis"></div>
+      <div class="strip-meal"><span>meal</span></div>
+      <div class="strip-live" id="stripLive"></div>
+      <div class="strip-knob" id="stripKnob"><span aria-hidden="true">⏰</span></div>
+    </div>
+  </div>
+
+  <div class="pop" id="pop-buyers" popover>
+    <div class="opts" data-key="sell.buyers" role="radiogroup" aria-label="Who can buy"></div>
+  </div>
+
+  <div class="pop" id="pop-handoff" popover>
+    <div class="opts" data-key="sell.handoff" role="radiogroup" aria-label="Who closes the sale"></div>
+  </div>
+
+  <div class="pop" id="pop-haggle" popover>
+    <div class="opts" id="haggleOpts" role="radiogroup" aria-label="How the bot haggles"></div>
+  </div>
+
+  <div class="pop wide" id="pop-paid" popover>
+    <div class="opts" id="paidOpts" role="radiogroup" aria-label="How buyers pay"></div>
+    <div class="upi-row" id="upiRow">
+      <div class="upi"><input class="upi-in" type="text" data-key="sell.upi" placeholder="name@okaxis" autocomplete="off" spellcheck="false" aria-label="Your UPI ID"><button class="btn small" type="button" id="upiPick">From QR</button><input type="file" id="upiFile" accept="image/png,image/jpeg" hidden></div>
+      <small class="upi-err" id="upiCap" role="status"></small>
+      <img class="upi-qr stale" id="upiQR" width="132" height="132" alt="" hidden>
+    </div>
+    <div class="trust" id="trust">
+      <div class="shield" id="shield" aria-hidden="true"></div>
+      <div class="trust-ctl">
+        <input type="range" min="0" max="2" step="1" id="trustR" aria-label="Payment checks">
+        <div class="trust-stops" id="trustStops"></div>
+        <input class="upi-in" type="text" id="payee" placeholder="Banking name your UPI app shows" autocomplete="off" spellcheck="false" aria-label="Your banking name" hidden>
+        <small class="trust-note" id="trustNote"></small>
+      </div>
+    </div>
+  </div>
+
+  <div class="pop wide" id="pop-repost" popover>
+    <div class="pop-h">Repost when buried<span class="sp"></span><button class="tg" type="button" data-key="sell.repost" aria-label="Repost when buried"></button></div>
+    <div class="sink" id="sink" aria-hidden="true">
+      <div class="sink-col">
+        <div class="sk-msg"></div><div class="sk-msg"></div><div class="sk-msg"></div>
+        <div class="sk-mine">🍱 ₹45</div>
+        <div class="sk-msg"></div><div class="sk-msg"></div><div class="sk-msg"></div><div class="sk-msg"></div>
+      </div>
     </div>
     <div id="repostBody">
-      <div class="box">
-        <div class="h">Repost on whichever comes first</div>
-        <div class="trig" id="triggers"></div>
+      <div class="trig" id="triggers"></div>
+      <div class="pop-h sm">Max per group<span class="sp"></span><span class="val" id="maxV"></span></div>
+      <div class="pips" id="pips" role="group" aria-label="Max reposts per group"></div>
+    </div>
+  </div>
+
+  <div id="notifyHost"></div>
+
+  <details class="adv" id="adv">
+    <summary>Advanced</summary>
+
+    <div class="box">
+      <div class="chat">
+        <div class="bub me"><i>You</i><span id="preview"></span><span class="t">11:58 ✓✓</span></div>
       </div>
-      <div class="box">
-        <div class="h">Max reposts per group<span class="sp"></span><span class="val" id="maxV"></span></div>
-        <div class="pips" id="pips" role="group" aria-label="Max reposts per group"></div>
+      <div class="box-row"><div class="lbl">Show price</div><button class="tg" type="button" data-key="sell.show_price" aria-label="Show price"></button></div>
+      <div class="box-row"><div class="lbl">List extras</div><button class="tg" type="button" data-key="sell.mention_extras" aria-label="List extras"></button></div>
+      <div class="box-row"><div class="lbl">Gap between groups</div><div class="sl"><input type="range" min="3" max="60" step="1" id="postGap" aria-label="Gap between groups"><span class="val" id="postGapV"></span></div></div>
+    </div>
+
+    <div class="box">
+      <div class="box-row"><div class="lbl">Answer DMs that don't quote my post</div><button class="tg" type="button" data-key="sell.accept_plain_dms" aria-label="Answer DMs that don't quote my post"></button></div>
+      <div class="box-row"><div class="lbl">Message people with buy posts</div><button class="tg" type="button" data-key="sell.message_buy_posts" aria-label="Message people with buy posts"></button></div>
+      <div class="box-row"><div class="lbl">Forget unsaved DMs after</div><div class="step" data-key="dms.retention"></div></div>
+      <div class="box-row"><div class="lbl">Agents sell over MCP</div><button class="tg" type="button" data-key="mcp.sell_tasks" aria-label="Agents sell over MCP"></button></div>
+    </div>
+
+    <div class="box">
+      <div class="box-row"><div class="lbl">Remind me to sell</div><button class="tg" type="button" data-key="sell.nudge" aria-label="Remind me to sell"></button></div>
+      <div class="box-row"><div class="lbl">Hide snacks</div><button class="tg" type="button" data-key="hide_snacks" aria-label="Hide snacks"></button></div>
+      <div class="box-row"><div class="lbl">Monthly target</div><span class="num"><span class="dim">₹</span><input class="num-in" type="number" min="0" step="1" data-key="sales.monthly_fee" aria-label="Monthly target in rupees"></span></div>
+      <div class="box-row"><div class="lbl">Open chats in Beeper</div><button class="tg" type="button" id="beeper" aria-label="Open chats in Beeper"></button></div>
+    </div>
+
+    <div class="box">
+      <div class="box-row"><div class="lbl">Use my wording<span class="tag gold" id="msgEdited" hidden></span></div><button class="tg" type="button" data-key="sell.own_wording" aria-label="Use my wording"></button></div>
+      <div class="msg-cols" id="msgCols">
+        <nav class="msg-list" id="msgList" aria-label="Messages"></nav>
+        <div class="msg-ed" id="msgEd"></div>
       </div>
     </div>
-  </section>
+  </details>
 
-  <section class="pane" id="buyers" data-help>
-    <div class="grp-h">Who and how</div>
-    <div class="box list">
-      <div class="row"><div class="lbl">Who can buy<small data-sub="sell.buyers"></small></div><div class="pick inline" data-key="sell.buyers" role="radiogroup" aria-label="Who can buy"></div></div>
-      <div class="row"><div class="lbl">Default handoff<small data-sub="sell.handoff"></small></div><div class="pick inline" data-key="sell.handoff" role="radiogroup" aria-label="Default handoff"></div></div>
-    </div>
-    <div class="grp-h">Bot</div>
-    <div class="box list">
-      <div class="row"><div class="lbl">Smart haggle<small>Holds out for the meal's usual price, then drops toward your floor in the last 2 hours</small></div><button class="tg" type="button" data-key="sell.smart_haggle" aria-label="Smart haggle"></button></div>
-      <div class="row"><div class="lbl">Buyers who DM without replying<small>"price?", "kadamba lunch available?"</small></div><button class="tg" type="button" data-key="sell.accept_plain_dms" aria-label="Buyers who DM without replying"></button></div>
-      <div class="row"><div class="lbl">Message people with buy posts<small>Sell tasks DM whoever posted "need bakul lunch"</small></div><button class="tg" type="button" data-key="sell.message_buy_posts" aria-label="Message people with buy posts"></button></div>
-      <div class="row"><div class="lbl">Forget unsaved DMs after</div><div class="step" data-key="dms.retention" data-unit="h"></div></div>
-    </div>
-    <div class="grp-h">Payment</div>
-    <div class="box list">
-      <div class="row upi-row">
-        <div class="lbl">Your UPI<small>With screenshots counting, the pay message carries a QR for the exact price</small></div>
-        <div class="upi-ctl">
-          <div class="upi"><input class="upi-in" type="text" data-key="sell.upi" placeholder="name@okaxis" autocomplete="off" spellcheck="false" aria-label="Your UPI ID"><button class="btn small" type="button" id="upiPick">From QR</button><input type="file" id="upiFile" accept="image/png,image/jpeg" hidden></div>
-          <small class="upi-err" id="upiCap" role="status"></small>
-          <div class="upi-test" id="upiTest" hidden>
-            <img class="upi-qr stale" id="upiQR" width="184" height="184" alt="">
-            <div class="upi-amt">
-              <label class="upi-amt-h" for="upiAmt">Test amount</label>
-              <span class="upi-amt-in"><span class="rs" aria-hidden="true">₹</span><input type="text" id="upiAmt" value="50" inputmode="decimal" autocomplete="off" aria-label="Test amount in rupees"></span>
-              <div class="upi-picks" id="upiPicks" role="group" aria-label="Test amounts"><button type="button" data-amt="30">₹30</button><button type="button" data-amt="50">₹50</button><button type="button" data-amt="100">₹100</button></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="box list risk">
-      <div class="h">Skips payment checks</div>
-      <p class="s-hint">The bot sends the meal QR without seeing the money. Check your UPI app after each sale.</p>
-      <div class="row"><div class="lbl">Screenshot counts as paid<small>Any image from the buyer gets the meal QR</small></div><button class="tg danger" type="button" data-key="sell.accept_payment_images" aria-label="Screenshot counts as paid"></button></div>
-      <div class="row"><div class="lbl">Blank WhatsApp Pay counts as paid<small>Trusts a WhatsApp payment notice that shows no amount</small></div><button class="tg danger" type="button" data-key="sell.accept_unreadable_payments" aria-label="Blank WhatsApp Pay counts as paid"></button></div>
-    </div>
-  </section>
-
-  <section class="pane" id="messages">
-    <div class="master">
-      <span class="ic" aria-hidden="true">✍️</span>
-      <div class="lbl">Use my wording<small>Off sends the built-in lines. Your edits are kept either way.</small></div>
-      <span class="tag gold" id="msgEdited" hidden></span>
-      <button class="tg" type="button" data-key="sell.own_wording" aria-label="Use my wording"></button>
-    </div>
-    <div class="msg-cols" id="msgCols">
-      <nav class="box msg-list" id="msgList" aria-label="Messages"></nav>
-      <div class="box msg-ed" id="msgEd"></div>
-    </div>
-  </section>
-
-  <section class="pane" id="market">
-    <div class="box">
-      <div class="h">Sold when seller reacts</div>
-      <div class="chips" data-list="sold.emojis" data-emoji></div>
-      <div class="h">Withdrawn</div>
-      <div class="chips" data-list="sold.closed_emojis" data-emoji></div>
-      <div class="h">Sold words</div>
-      <div class="chips" data-list="sold.words"></div>
-    </div>
-    <div class="box list">
-      <div class="row"><div class="lbl">🛡️ Count group admins' ticks</div><button class="tg" type="button" data-key="sold.admins_count" aria-label="Count group admins' ticks"></button></div>
-      <div class="row"><div class="lbl">🧩 Merge repeat posts within</div><div class="step" data-key="dedupe.window" data-unit="h"></div></div>
-    </div>
-  </section>
-
-  <section class="pane" id="calendar">
-    <div class="box">
-      <div class="h">Meals<span class="sp"></span><span class="tag ok">For everyone</span></div>
-      <div class="daybar" id="day"></div>
-      <div class="times" id="mealTimes"></div>
-    </div>
-    <div class="box">
-      <div class="h">Seasons<span class="sp"></span><span class="tag ok">Term</span><span class="tag">Break</span></div>
-      <div class="year" id="year"></div>
-      <div class="months" aria-hidden="true"><span>J</span><span>F</span><span>M</span><span>A</span><span>M</span><span>J</span><span>J</span><span>A</span><span>S</span><span>O</span><span>N</span><span>D</span></div>
-      <div class="seasons" id="seasons"></div>
-    </div>
-    <div class="box">
-      <div class="h">Messes<span class="sp"></span><span class="tag" id="messRestart" hidden>Applies on restart</span><span class="leaf">🌿 veg only</span></div>
-      <div class="chips" id="messes"></div>
-    </div>
-  </section>
-
-  <div class="save clean" id="save" hidden>
+  <div class="save clean" id="save">
     <span id="saveTxt">All saved</span>
     <span class="sp"></span>
     <button class="btn small" type="button" id="undo" disabled>Undo</button>
     <button class="btn primary small" type="button" id="saveBtn" disabled>Save</button>
   </div>
+  </div>
   <p class="err" id="err" role="alert" hidden></p>
-  </div>
-  </div>
 </div>
-<div class="tip" id="tip" hidden></div>
-<dialog class="var-help" id="varHelp" aria-labelledby="varHelpTitle">
-  <div class="vh-top"><span aria-hidden="true">🧩</span><b id="varHelpTitle">Variables</b><button class="icon-btn" type="button" id="varHelpX" aria-label="Close">✕</button></div>
-  <p id="varHelpLead"></p>
-  <table>
-    <thead><tr><th>Variable</th><th>Example</th><th>What it is</th></tr></thead>
-    <tbody id="varHelpRows"></tbody>
-  </table>
-  <ul class="vh-tips">
-    <li><span class="var req">{price}</span> A red star means this message can't be saved without it.</li>
-    <li><b>[ ]</b> Wrap anything that can be empty in square brackets. <code>its {price}[, for {day}]</code> sends "its 35" for today's meal and "its 35, for tmrw" otherwise.</li>
-    <li><b>🎲</b> Add a few variants so buyers who come back every meal don't get the same line twice. The bot picks one at random.</li>
-  </ul>
-</dialog>
 </body>
 </html>

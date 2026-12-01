@@ -153,6 +153,17 @@ var settings = []setting{
 			c.Sell.UPI = upi
 			return err
 		}},
+	{key: "sell.payee_name",
+		get: func(c *Config) any { return c.Sell.PayeeName },
+		set: func(c *Config, v json.RawMessage) error {
+			var s string
+			if err := strictJSON(v, &s); err != nil {
+				return err
+			}
+			name, err := ParsePayeeName(s)
+			c.Sell.PayeeName = name
+			return err
+		}},
 	boolSetting("sell.accept_unreadable_payments", func(c *Config) *bool { return &c.Sell.AcceptUnreadablePayments }),
 	boolSetting("sell.own_wording", func(c *Config) *bool { return &c.Sell.OwnWording }),
 	{key: "sell.messages",
@@ -183,6 +194,42 @@ var settings = []setting{
 	secondsSetting("dms.retention", time.Hour, false, func(c *Config) *duration { return &c.DMs.Retention }),
 	boolSetting("hide_snacks", func(c *Config) *bool { return &c.HideSnacks }),
 	intSetting("sales.monthly_fee", 0, func(c *Config) *int { return &c.Sales.MonthlyFee }),
+	boolSetting("alerts.whatsapp", func(c *Config) *bool { return &c.Alerts.WhatsApp }),
+	{key: "alerts.kinds",
+		get: func(c *Config) any { return nonNil(c.Alerts.Kinds) },
+		set: func(c *Config, v json.RawMessage) error {
+			var in []string
+			if err := strictJSON(v, &in); err != nil {
+				return err
+			}
+			kinds, err := ParseAlertKinds(in)
+			if err != nil {
+				return err
+			}
+			c.Alerts.Kinds = kinds
+			return nil
+		}},
+	{key: "alerts.quiet_start",
+		get: func(c *Config) any { return c.Alerts.QuietStart },
+		set: func(c *Config, v json.RawMessage) error {
+			var s string
+			if err := strictJSON(v, &s); err != nil {
+				return err
+			}
+			c.Alerts.QuietStart = strings.TrimSpace(s)
+			return nil
+		}},
+	{key: "alerts.quiet_end",
+		get: func(c *Config) any { return c.Alerts.QuietEnd },
+		set: func(c *Config, v json.RawMessage) error {
+			var s string
+			if err := strictJSON(v, &s); err != nil {
+				return err
+			}
+			c.Alerts.QuietEnd = strings.TrimSpace(s)
+			return nil
+		}},
+	intSetting("alerts.max_per_hour", MinAlertsPerHour, func(c *Config) *int { return &c.Alerts.MaxPerHour }),
 	{key: "seasons",
 		get: func(c *Config) any { return nonNil(c.Seasons) },
 		set: func(c *Config, v json.RawMessage) error {
@@ -299,35 +346,77 @@ func (c *Config) WithSettings(saved Settings) (*Config, error) {
 }
 
 // ApplySaved puts saved settings over c's own values, for a command
-// starting up. A key that doesn't fit the file any more, such as a
-// group_count above the groups it now lists, is skipped and returned in
-// skipped with why, so one stale key can't stop messwa starting.
+// starting up. It tries all known saved keys together first so coupled
+// keys (such as sell.groups + sell.group_count and alerts.quiet_start +
+// alerts.quiet_end) pass together. Only if that fails does it prune keys
+// one at a time, testing coupled groups together first. A key that doesn't
+// fit the file any more, such as a group_count above the groups it now
+// lists, is skipped and returned in skipped with why, so one stale key
+// can't stop messwa starting.
 func (c *Config) ApplySaved(saved Settings) (skipped map[string]error) {
-	keep := Settings{}
-	for _, k := range SettingKeys() {
-		v, ok := saved[k]
-		if !ok {
-			continue
-		}
-		keep[k] = v
-		if _, err := c.WithSettings(keep); err != nil {
-			delete(keep, k)
-			if skipped == nil {
-				skipped = map[string]error{}
-			}
-			skipped[k] = err
-		}
-	}
-	for k := range saved {
-		if _, ok := findSetting(k); !ok && !retired[k] {
+	known := Settings{}
+	for k, v := range saved {
+		if _, ok := findSetting(k); ok {
+			known[k] = v
+		} else if !retired[k] {
 			if skipped == nil {
 				skipped = map[string]error{}
 			}
 			skipped[k] = fmt.Errorf("unknown setting")
 		}
 	}
+	n, err := c.WithSettings(known)
+	if err != nil {
+		keep := Settings{}
+		// Coupled key groups whose validity depends on being applied together:
+		// - sell.groups + sell.group_count: validateSell forbids both being set,
+		//   so trying sell.groups alone fails when the file has group_count > 0.
+		// - alerts.quiet_start + alerts.quiet_end: validateAlerts requires both
+		//   set or both empty.
+		coupled := [][]string{
+			{"sell.groups", "sell.group_count"},
+			{"alerts.quiet_start", "alerts.quiet_end"},
+		}
+		for _, group := range coupled {
+			allPresent := true
+			for _, k := range group {
+				if _, ok := known[k]; !ok {
+					allPresent = false
+					break
+				}
+			}
+			if !allPresent {
+				continue
+			}
+			for _, k := range group {
+				keep[k] = known[k]
+			}
+			if _, err := c.WithSettings(keep); err != nil {
+				for _, k := range group {
+					delete(keep, k)
+				}
+			}
+		}
+		for _, k := range SettingKeys() {
+			if _, kept := keep[k]; kept {
+				continue
+			}
+			v, ok := known[k]
+			if !ok {
+				continue
+			}
+			keep[k] = v
+			if _, err := c.WithSettings(keep); err != nil {
+				delete(keep, k)
+				if skipped == nil {
+					skipped = map[string]error{}
+				}
+				skipped[k] = err
+			}
+		}
+		n, _ = c.WithSettings(keep)
+	}
 	file := *c
-	n, _ := c.WithSettings(keep)
 	*c = *n
 	c.file = &file
 	if c.live == nil {

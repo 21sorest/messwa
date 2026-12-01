@@ -26,6 +26,7 @@ var sellBuyerColumns = []string{
 	"said_lowest INTEGER NOT NULL DEFAULT 0",
 	"pass_countered INTEGER NOT NULL DEFAULT 0", // the buyer passed once and got a lower price
 	"told_meal INTEGER NOT NULL DEFAULT 0",      // the buyer asked for another meal and heard which one this is
+	"confirmed INTEGER NOT NULL DEFAULT 0",      // asked once to confirm a bare "ok" after a large floor gap
 	"nudges INTEGER NOT NULL DEFAULT 0",         // follow-ups to a buyer quiet since the first message; see Negotiation.Nudges
 	"started_at INTEGER",                        // first bot message
 	"agreed TEXT NOT NULL DEFAULT ''",
@@ -59,6 +60,9 @@ type Negotiation struct {
 	// ToldMeal: the buyer named another meal and the bot said which meal
 	// it sells. Naming another meal again ends the haggle.
 	ToldMeal bool
+	// Confirmed: the bot asked once to confirm a bare "ok" after a large
+	// gap between the buyer's offer and the floor.
+	Confirmed bool
 	// Nudges counts the follow-ups sent to a buyer who stayed quiet after
 	// the bot's first message: 1 after "yes or no?", 2 after the lower
 	// price that ends their session.
@@ -134,10 +138,10 @@ func (s *Store) ClaimNegotiationMessage(ctx context.Context, id int64, peer stri
 		return false, err
 	}
 	r, err := tx.ExecContext(ctx, `UPDATE sell_task_buyers SET state=CASE WHEN state='queued' THEN 'negotiating' ELSE state END,
- ask=?,rounds=?,bot_msgs=?,unknowns=?,last_offer=?,quoted=?,said_lowest=?,pass_countered=?,told_meal=?,nudges=?,started_at=coalesce(started_at,?)
+ ask=?,rounds=?,bot_msgs=?,unknowns=?,last_offer=?,quoted=?,said_lowest=?,pass_countered=?,told_meal=?,confirmed=?,nudges=?,started_at=coalesce(started_at,?)
  WHERE task_id=? AND peer=? AND bot_msgs=? AND state IN ('queued','negotiating','agreed') AND `+activeTask+`
  AND `+poolHonoured,
-		append([]any{n.Ask, n.Rounds, n.BotMsgs, n.Unknowns, n.LastOffer, joinPaise(n.Quoted), n.SaidLowest, n.PassCountered, n.ToldMeal, n.Nudges, n.StartedAt.Unix(),
+		append([]any{n.Ask, n.Rounds, n.BotMsgs, n.Unknowns, n.LastOffer, joinPaise(n.Quoted), n.SaidLowest, n.PassCountered, n.ToldMeal, n.Confirmed, n.Nudges, n.StartedAt.Unix(),
 			id, peer, sent, id}, honouredArgs(id, peer, n.Ask)...)...)
 	if err != nil {
 		return false, err
@@ -209,10 +213,10 @@ func (s *Store) AgreeSellTaskBuyer(ctx context.Context, id int64, peer, amount s
 	if err != nil || !found {
 		return false, err
 	}
-	r, err := tx.ExecContext(ctx, `UPDATE sell_task_buyers SET state='agreed',agreed=?,agreed_at=?,ask=?,rounds=?,bot_msgs=?,unknowns=?,last_offer=?,quoted=?,said_lowest=?,pass_countered=?,told_meal=?,nudges=?
+	r, err := tx.ExecContext(ctx, `UPDATE sell_task_buyers SET state='agreed',agreed=?,agreed_at=?,ask=?,rounds=?,bot_msgs=?,unknowns=?,last_offer=?,quoted=?,said_lowest=?,pass_countered=?,told_meal=?,confirmed=?,nudges=?
  WHERE task_id=? AND peer=? AND state IN ('queued','negotiating') AND `+activeTask+`
  AND `+honoured,
-		append([]any{amount, at.UnixNano(), n.Ask, n.Rounds, n.BotMsgs, n.Unknowns, n.LastOffer, joinPaise(n.Quoted), n.SaidLowest, n.PassCountered, n.ToldMeal, n.Nudges,
+		append([]any{amount, at.UnixNano(), n.Ask, n.Rounds, n.BotMsgs, n.Unknowns, n.LastOffer, joinPaise(n.Quoted), n.SaidLowest, n.PassCountered, n.ToldMeal, n.Confirmed, n.Nudges,
 			id, peer, id}, honouredArgs(id, peer, paise)...)...)
 	if err != nil {
 		return false, err
@@ -267,11 +271,16 @@ func (s *Store) SkipSellTaskBuyer(ctx context.Context, id int64, peer, note stri
 	return err
 }
 
+// RefundUnknown is the refund recorded for a payment whose amount WhatsApp
+// didn't show: the buyer is owed whatever they sent.
+const RefundUnknown = "unknown"
+
 // RefundSellTaskBuyer records a payment the bot could not honour, so the
-// status tells you to send it back, and parks the buyer.
+// status tells you to send it back, and parks the buyer. amount is INR, or
+// RefundUnknown.
 func (s *Store) RefundSellTaskBuyer(ctx context.Context, id int64, peer, amount, note string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET refund=?,note=?,
- state=CASE WHEN state IN ('queued','negotiating','agreed') THEN 'parked' ELSE state END
+ state=CASE WHEN state IN ('queued','negotiating','agreed','timed_out') THEN 'parked' ELSE state END
  WHERE task_id=? AND peer=?`, amount, note, id, peer)
 	return err
 }
@@ -335,9 +344,9 @@ func (s *Store) ClaimTaskSale(ctx context.Context, taskID int64, d Delivery, p P
 	if !p.At.IsZero() {
 		paidAt = p.At.Unix()
 	}
-	r, err := tx.ExecContext(ctx, `INSERT INTO qr_deliveries(date,meal,peer,amount,image_hash,armed_at,state,payment_id,message_id,paid_at,buyer_name,mess,diet,task_id)
- VALUES(?,?,?,?,?,?,'sending',?,?,?,?,?,?,?) ON CONFLICT(date,meal) DO NOTHING`,
-		d.Date, d.Meal, d.Peer, d.Amount, d.ImageHash, d.ArmedAt.Unix(), p.ID, messageID, paidAt, p.BuyerName, d.Mess, d.Diet, taskID)
+	r, err := tx.ExecContext(ctx, `INSERT INTO qr_deliveries(date,meal,peer,amount,image_hash,armed_at,state,payment_id,message_id,paid_at,buyer_name,mess,diet,extra,task_id,payment_kind)
+ VALUES(?,?,?,?,?,?,'sending',?,?,?,?,?,?,?,?,?) ON CONFLICT(date,meal) DO NOTHING`,
+		d.Date, d.Meal, d.Peer, d.Amount, d.ImageHash, d.ArmedAt.Unix(), p.ID, messageID, paidAt, p.BuyerName, d.Mess, d.Diet, d.Extra, taskID, p.Kind)
 	if err != nil {
 		return false, err
 	}
@@ -364,6 +373,31 @@ func (s *Store) ReviveSellTaskBuyer(ctx context.Context, id int64, peer string) 
 	}
 	c, err := r.RowsAffected()
 	return c == 1, err
+}
+
+// ResumeLatePayer puts a buyer whose payment turn ran out back in the pay
+// queue at the price they agreed, because they then sent a payment
+// screenshot or said they paid. They may have timed out or, after a late
+// "qr?", be haggling again. It reports false when the buyer is in neither
+// state, never agreed a price, the task isn't active, or a payment for the
+// meal was already claimed.
+func (s *Store) ResumeLatePayer(ctx context.Context, id int64, peer string) (bool, error) {
+	r, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET state='agreed',note=CASE WHEN refund='' THEN '' ELSE note END
+ WHERE task_id=? AND peer=? AND state IN ('timed_out','negotiating') AND agreed<>'' AND `+activeTask+`
+ AND NOT EXISTS(SELECT 1 FROM qr_deliveries WHERE task_id=? AND state IN ('sending','sent'))`, id, peer, id, id)
+	if err != nil {
+		return false, err
+	}
+	c, err := r.RowsAffected()
+	return c == 1, err
+}
+
+// NoteTimedOutBuyer sets why a buyer whose turn ran out needs you. It
+// leaves the row alone once anything moved it on, such as a late payment
+// that put them back in the pay queue.
+func (s *Store) NoteTimedOutBuyer(ctx context.Context, id int64, peer, note string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET note=? WHERE task_id=? AND peer=? AND state='timed_out'`, note, id, peer)
+	return err
 }
 
 // LateBuyer is a task a buyer timed out of.
@@ -429,7 +463,7 @@ func (s *Store) ToldSoldLate(ctx context.Context, id int64, peer string) (bool, 
 }
 
 // sellTaskColsT is sellTaskCols for a query that names sell_tasks t.
-const sellTaskColsT = `t.id,t.date,t.meal,t.min_paise,t.max_paise,t.user_id,t.account_hash,t.mess,t.diet,t.handoff,t.state,t.detail,t.created_at,t.ends_at,coalesce(t.ended_at,0),t.target_paise,t.autopilot`
+const sellTaskColsT = `t.id,t.date,t.meal,t.min_paise,t.max_paise,t.user_id,t.account_hash,t.mess,t.diet,t.handoff,t.state,t.detail,t.created_at,t.ends_at,coalesce(t.ended_at,0),t.target_paise,t.autopilot,t.extra`
 
 // prefixScan scans extra leading columns before a sell task's.
 type prefixScan struct {
@@ -438,3 +472,11 @@ type prefixScan struct {
 }
 
 func (p prefixScan) Scan(dest ...any) error { return p.row.Scan(append(p.extra, dest...)...) }
+
+// SetBuyPostAsk persists the opening ask before outreach is queued. It is
+// not a quote: the default reply to the post names no price, and in a pool
+// the ask may be below this task's own floor.
+func (s *Store) SetBuyPostAsk(ctx context.Context, id int64, peer string, ask int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sell_task_buyers SET ask=? WHERE task_id=? AND peer=? AND state='queued' AND bot_msgs=0`, ask, id, peer)
+	return err
+}

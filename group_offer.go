@@ -79,11 +79,13 @@ func postGroupOffer(ctx context.Context, c *wa.Client, log *slog.Logger, group, 
 }
 
 type offerQueue struct {
-	mu     sync.Mutex
-	buyers []types.JID
-	seen   map[types.JID]bool
-	ready  chan struct{}
-	closed bool
+	// opening seeds a buy poster's price before they enter the negotiation.
+	opening func(types.JID, int) bool
+	mu      sync.Mutex
+	buyers  []types.JID
+	seen    map[types.JID]bool
+	ready   chan struct{}
+	closed  bool
 	// names holds each buyer's WhatsApp push name from their first reply.
 	names map[types.JID]string
 	// join, when set, records a new buyer before they are queued, with the
@@ -227,12 +229,12 @@ func (q *offerQueue) setPriority(peer types.JID, p int64) {
 }
 
 // restore puts back a buyer who was queued before a restart, without
-// recording them again.
+// recording them again. Idempotent when peer is already queued.
 func (q *offerQueue) restore(peer types.JID, waiting bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.seen[peer] = true
-	if waiting {
+	if waiting && !slices.Contains(q.buyers, peer) {
 		q.buyers = append(q.buyers, peer)
 		select {
 		case q.ready <- struct{}{}:
