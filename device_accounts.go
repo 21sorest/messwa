@@ -55,6 +55,7 @@ type deviceAccount struct {
 	notifier atomic.Pointer[notify.Dispatcher]
 
 	mu      sync.Mutex
+	codeMu  sync.Mutex // serializes LinkCode calls without blocking Status()
 	ctx     context.Context
 	stop    context.CancelFunc
 	client  *wa.Runtime
@@ -64,11 +65,12 @@ type deviceAccount struct {
 	pairing bool
 	// pairStart, stopPair and done belong to the running pairing session;
 	// done closes when it ends. code is the phone-number pairing code for
-	// it, when one was asked for.
+	// it, when one was asked for, and phone is the number it was asked for.
 	pairStart time.Time
 	stopPair  context.CancelFunc
 	done      chan struct{}
 	code      string
+	phone     string
 	qr        string
 	err       string
 }
@@ -389,7 +391,7 @@ func (a *deviceAccount) Linked() bool { a.mu.Lock(); defer a.mu.Unlock(); return
 func (a *deviceAccount) Status() any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return map[string]any{"linked": a.client.LoggedIn(), "connected": a.client.IsConnected(), "pairing": a.pairing, "qr": a.qr, "code": a.code, "error": a.err}
+	return map[string]any{"linked": a.client.LoggedIn(), "connected": a.client.IsConnected(), "pairing": a.pairing, "qr": a.qr, "code": a.code, "phone": a.phone, "error": a.err}
 }
 func (a *deviceAccount) Link(_ context.Context) error {
 	a.mu.Lock()
@@ -423,6 +425,7 @@ func (a *deviceAccount) Link(_ context.Context) error {
 	a.done = make(chan struct{})
 	a.err = ""
 	a.code = ""
+	a.phone = ""
 	done := a.done
 	go func() {
 		defer close(done)
@@ -451,6 +454,7 @@ func (a *deviceAccount) Link(_ context.Context) error {
 		a.pairing = false
 		a.qr = ""
 		a.code = ""
+		a.phone = ""
 		a.mu.Unlock()
 	}()
 	return nil
@@ -461,6 +465,7 @@ func (a *deviceAccount) Link(_ context.Context) error {
 // its pairing session, about 160 seconds from the start, so a session older
 // than a minute is restarted first.
 func (a *deviceAccount) LinkCode(ctx context.Context, phone string) (string, error) {
+	trimmed := strings.TrimSpace(phone)
 	digits := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
 			return r
@@ -472,6 +477,11 @@ func (a *deviceAccount) LinkCode(ctx context.Context, phone string) (string, err
 	}
 	if len(digits) < 11 || len(digits) > 15 || digits[0] == '0' {
 		return "", fmt.Errorf("enter your WhatsApp number with its country code, like +91 98765 43210")
+	}
+	a.codeMu.Lock()
+	defer a.codeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	a.mu.Lock()
 	old, stop := a.done, a.stopPair
@@ -489,11 +499,13 @@ func (a *deviceAccount) LinkCode(ctx context.Context, phone string) (string, err
 		return "", err
 	}
 	// The session is ready for a code once it has shown its first QR.
+	var sessDone chan struct{}
 	for deadline := time.Now().Add(20 * time.Second); ; {
 		a.mu.Lock()
-		ready, pairing := a.qr != "", a.pairing
+		ready, pairing, done := a.qr != "", a.pairing, a.done
 		a.mu.Unlock()
 		if ready {
+			sessDone = done
 			break
 		}
 		if !pairing || time.Now().After(deadline) {
@@ -505,6 +517,9 @@ func (a *deviceAccount) LinkCode(ctx context.Context, phone string) (string, err
 			return "", ctx.Err()
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var code string
 	err := a.client.Do(func(c *wa.Client) error {
 		var err error
@@ -514,10 +529,26 @@ func (a *deviceAccount) LinkCode(ctx context.Context, phone string) (string, err
 	if err != nil {
 		return "", err
 	}
-	a.mu.Lock()
-	a.code = code
-	a.mu.Unlock()
+	if err := a.storeCode(ctx, sessDone, code, trimmed); err != nil {
+		return "", err
+	}
 	return code, nil
+}
+
+// storeCode records a pairing code only if the request was not cancelled and
+// the pairing session it was generated for is still active.
+func (a *deviceAccount) storeCode(ctx context.Context, sessDone chan struct{}, code, phone string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.done != sessDone || !a.pairing {
+		return fmt.Errorf("linking session ended before the code arrived; try again")
+	}
+	a.code = code
+	a.phone = phone
+	return nil
 }
 func (a *deviceAccount) Unlink(ctx context.Context) error {
 	a.mu.Lock()
@@ -540,6 +571,8 @@ func (a *deviceAccount) Unlink(ctx context.Context) error {
 		return err
 	}
 	a.qr = ""
+	a.code = ""
+	a.phone = ""
 	a.err = ""
 	return nil
 }

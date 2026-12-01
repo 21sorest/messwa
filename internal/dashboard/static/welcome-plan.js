@@ -12,6 +12,7 @@
 //   qrMode, phone: linking by QR instead of the default phone code, and
 //     the number typed for the code
 //   codeLoading: a code request is on its way
+//   codeRefreshing: true while auto-refreshing an expired code
 //   codeSeen: a code came back on this page, so a missing one ran out
 //   sell: the last /api/setup-sell answer, or null
 //   upi: the saved UPI ID, or null before it loads
@@ -95,13 +96,24 @@ function chatPlan(s) {
     if (s.phone) me('wa-phone-a', s.phone);
     if (s.wa.code) {
       bot('wa-code', 'In WhatsApp open Settings › Linked devices › Link a device, tap Link with phone number instead, then type:', { code: s.wa.code });
-    } else if (s.codeSeen && !s.codeLoading && !(s.errors && s.errors.code)) {
+    } else if (s.codeLoading) {
+      bot('wa-code-wait', s.codeRefreshing ? 'That code ran out. Getting a new one…' : '', { typing: true, ...(s.codeRefreshing ? { tone: 'dim' } : {}) });
+    } else if (s.codeSeen && !(s.errors && s.errors.code)) {
       // A code lasts as long as its linking session, about 160 seconds.
-      bot('wa-code-gone', 'That code ran out. Send your number again for a new one.', { tone: 'dim' });
+      // Auto-refresh covers normal expiry; this shows once auto-refresh pauses
+      // or when the page doesn't have the number to refresh with.
+      bot('wa-code-gone', s.phone
+        ? 'That code ran out. Tap New code for another, or send a different number.'
+        : 'That code ran out. Send your number again for a new one.', { tone: 'dim' });
     }
     err('wa');
     err('code');
-    return done('wa', { input: 'phone', chips: [{ id: 'qr', label: 'Scan a QR instead' }] });
+    const chips = [];
+    if (s.phone && s.codeSeen && !s.wa.code && !s.codeLoading) {
+      chips.push({ id: 'new-code', label: 'New code' });
+    }
+    chips.push({ id: 'qr', label: 'Scan a QR instead' });
+    return done('wa', { input: 'phone', chips });
   }
   sys('wa-ok', 'WhatsApp linked', { tone: 'ok' });
 
@@ -162,7 +174,6 @@ function chatPlan(s) {
   err('upi');
   bot('demo-q', 'Here\'s what a buyer gets:');
   bot('demo', '', { demo: s.upi });
-  bot('upi-warn', 'I can\'t tell if a screenshot is real, so check your UPI app after each sale.', { tone: 'warn' });
 
   // 6. Approval.
   const missing = [
@@ -200,4 +211,14 @@ const STEPS = ['key', 'wa', 'groups', 'handoff', 'buyers', 'upi', 'ask', 'waitin
 function chatProgress(step) {
   const i = STEPS.indexOf(step);
   return i < 0 ? 1 : i / (STEPS.length - 1);
+}
+
+// shouldAutoRefreshCode reports whether an expired phone linking code should
+// be refreshed automatically for the same number.
+function shouldAutoRefreshCode(s, { hidden = false, refreshes = 0, max = 5 } = {}) {
+  if (hidden || refreshes >= max) return false;
+  if (!s.wa || s.wa.linked || s.wa.code || s.wa.error) return false;
+  if (s.qrMode || !s.phone || !s.codeSeen || s.codeLoading) return false;
+  if (s.errors && s.errors.code) return false;
+  return chatPlan(s).step === 'wa';
 }

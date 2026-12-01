@@ -34,7 +34,7 @@ $('pick').append(svgEl(pix([
 // S is what chatPlan reads. See welcome-plan.js.
 const S = {
   name: '', status: 'pending', canStoreKeys: true, keySet: false,
-  wa: null, qrMode: false, phone: '', codeLoading: false, codeSeen: false,
+  wa: null, qrMode: false, phone: '', codeLoading: false, codeRefreshing: false, codeSeen: false,
   sell: null, upi: null, acks: {}, edit: null, errors: {},
 };
 
@@ -531,25 +531,59 @@ async function saveKey(key) {
 
 // codeSeq changes when a code request starts and ends. A status poll that
 // overlapped one may carry the code from before it, so its code is ignored.
+// codeReq identifies the latest code request so an aborted or superseded
+// auto-refresh can't overwrite a newer manual request.
+const MAX_CODE_REFRESHES = 5;
 let codeSeq = 0;
+let codeReq = 0;
+let codeAbort = null;
+let codeRefreshes = 0;
 
-async function getCode(phone) {
+function cancelCode() {
+  if (!codeAbort && !S.codeLoading) return;
+  codeAbort?.abort();
+  codeAbort = null;
+  codeReq++;
+  codeSeq++;
+  S.codeLoading = false;
+  S.codeRefreshing = false;
+}
+
+async function getCode(phone, { auto = false } = {}) {
+  codeAbort?.abort();
+  const ac = new AbortController();
+  codeAbort = ac;
+  const req = ++codeReq;
   setErr('code');
-  S.phone = phone;
+  if (!auto) {
+    if (S.phone !== phone) S.codeSeen = false;
+    S.phone = phone;
+    codeRefreshes = 0;
+  }
   S.wa = { ...S.wa, code: '' };
   S.codeLoading = true;
-  S.codeSeen = false;
+  S.codeRefreshing = auto;
   codeSeq++;
   render();
   try {
-    const d = await send('POST', 'api/whatsapp/code', { phone });
-    if (d.code) S.wa = { ...S.wa, code: d.code };
-    if (d.code) S.codeSeen = true;
-  } catch (x) { setErr('code', x); } finally {
-    S.codeLoading = false;
-    codeSeq++;
+    const d = await send('POST', 'api/whatsapp/code', { phone }, { signal: ac.signal });
+    if (req !== codeReq) return;
+    if (d.code) {
+      S.wa = { ...S.wa, code: d.code };
+      S.codeSeen = true;
+    }
+  } catch (x) {
+    if (req !== codeReq || ac.signal.aborted) return;
+    setErr('code', x);
+  } finally {
+    if (req === codeReq) {
+      S.codeLoading = false;
+      S.codeRefreshing = false;
+      codeAbort = null;
+      codeSeq++;
+      render();
+    }
   }
-  render();
 }
 
 async function chip(id) {
@@ -561,7 +595,15 @@ async function chip(id) {
     replay = true;
     return render();
   }
+  if (id === 'new-code') {
+    if (!S.phone) return;
+    sending = true;
+    paintAsk();
+    try { await getCode(S.phone); } finally { sending = false; paintAsk(); }
+    return;
+  }
   if (id === 'phone' || id === 'qr') {
+    if (id === 'qr') cancelCode();
     S.qrMode = id === 'qr';
     setErr('code');
     render();
@@ -622,12 +664,28 @@ async function paintWhatsApp() {
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     const was = !!(S.wa && S.wa.linked);
     if (done()) return;
-    // A poll that overlapped a code request keeps the code the request left.
-    S.wa = S.codeLoading || seq !== codeSeq ? { ...d, code: (S.wa && S.wa.code) || '' } : d;
-    if (S.wa.code) S.codeSeen = true;
+    // A poll that overlapped a code request, or follows a rejected number
+    // (errors.code), keeps the code the page left so an older server code
+    // doesn't snap back above the error.
+    const keepCode = S.codeLoading || seq !== codeSeq || !!(S.errors && S.errors.code);
+    S.wa = keepCode ? { ...d, code: (S.wa && S.wa.code) || '' } : d;
+    if (S.wa.code) {
+      S.codeSeen = true;
+      if (!keepCode && d.phone) S.phone = d.phone;
+    }
+    if (d.linked) {
+      cancelCode();
+      setErr('code');
+    }
     setErr('wa', d.error && !d.linked ? new Error(d.error) : null);
-    if (!d.linked && !d.pairing) startLink();
-    if (!d.linked && !waTimer) waTimer = setInterval(paintWhatsApp, 3000);
+    // Auto-refresh an expired linking code for the same number while the page
+    // is visible on the WhatsApp step, up to a cap to avoid push spam.
+    if (shouldAutoRefreshCode(S, { hidden: document.hidden, refreshes: codeRefreshes, max: MAX_CODE_REFRESHES })) {
+      codeRefreshes++;
+      getCode(S.phone, { auto: true });
+    }
+    if (!d.linked && !d.pairing && !S.codeLoading) startLink();
+    if (!d.linked && !waTimer) waTimer = setInterval(() => { if (!document.hidden) paintWhatsApp(); }, 3000);
     if (d.linked && waTimer) { clearInterval(waTimer); waTimer = null; }
     if (was !== !!d.linked) await loadSell();
   } catch (x) {
@@ -786,6 +844,7 @@ let polling = null;
 
 // stop ends all checking once there's nothing left to set up.
 function stop() {
+  cancelCode();
   clearInterval(waTimer); waTimer = null;
   clearTimeout(waRetry);
   clearTimeout(sellTimer);

@@ -106,6 +106,13 @@ func TestDeviceAccountUnlinkRewiresAllConsumers(t *testing.T) {
 	_ = other.client.Do(func(c *wa.Client) error { otherRaw = c; return nil })
 	handle := a.client
 	for range 2 {
+		a.mu.Lock()
+		a.code = "ABCD-1234"
+		a.phone = "+91 90000 00000"
+		a.mu.Unlock()
+		if status := srv.Device.Status().(map[string]any); status["code"] != "ABCD-1234" || status["phone"] != "+91 90000 00000" {
+			t.Fatalf("status before unlink = %v", status)
+		}
 		if err := srv.Device.Unlink(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +142,7 @@ func TestDeviceAccountUnlinkRewiresAllConsumers(t *testing.T) {
 			t.Fatal(err)
 		}
 		status := srv.Device.Status().(map[string]any)
-		if status["linked"] != false || status["connected"] != false {
+		if status["linked"] != false || status["connected"] != false || status["code"] != "" || status["phone"] != "" {
 			t.Fatal(status)
 		}
 		if a.sell.connected(0) {
@@ -189,5 +196,45 @@ func TestAccountConfigKeepsMainAccountSavedSettingsOutOfDefaults(t *testing.T) {
 		if fmt.Sprint(live[k]) != fmt.Sprint(want) {
 			t.Errorf("%s: live = %v, want %v", k, live[k], want)
 		}
+	}
+}
+
+func TestDeviceAccountStoreCodeGuards(t *testing.T) {
+	sess := make(chan struct{})
+	a := &deviceAccount{pairing: true, done: sess}
+
+	// Active matching session stores code and phone.
+	if err := a.storeCode(t.Context(), sess, "ABCD-1234", "+91 90000 00000"); err != nil {
+		t.Fatalf("storeCode active: %v", err)
+	}
+	if a.code != "ABCD-1234" || a.phone != "+91 90000 00000" {
+		t.Fatalf("got code=%q phone=%q", a.code, a.phone)
+	}
+
+	// Cancelled request context must not overwrite the stored code.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := a.storeCode(canceled, sess, "OLD0-0000", "+91 11111 11111"); err == nil {
+		t.Fatal("expected error for cancelled context")
+	}
+	if a.code != "ABCD-1234" || a.phone != "+91 90000 00000" {
+		t.Fatalf("cancelled storeCode overwrote state: code=%q phone=%q", a.code, a.phone)
+	}
+
+	// Replaced session must not accept a code from an older session.
+	if err := a.storeCode(t.Context(), make(chan struct{}), "STAL-E000", "+91 22222 22222"); err == nil {
+		t.Fatal("expected error for mismatched session")
+	}
+	if a.code != "ABCD-1234" || a.phone != "+91 90000 00000" {
+		t.Fatalf("mismatched session overwrote state: code=%q phone=%q", a.code, a.phone)
+	}
+
+	// Ended session must not accept a late code.
+	a.pairing = false
+	if err := a.storeCode(t.Context(), sess, "LATE-0000", "+91 33333 33333"); err == nil {
+		t.Fatal("expected error for ended session")
+	}
+	if a.code != "ABCD-1234" || a.phone != "+91 90000 00000" {
+		t.Fatalf("ended session overwrote state: code=%q phone=%q", a.code, a.phone)
 	}
 }
