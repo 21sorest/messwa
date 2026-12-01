@@ -399,8 +399,8 @@ type session struct {
 	// refundFlagged once a refund is recorded for them, so it isn't twice.
 	paidClaim     bool
 	refundFlagged bool
-	// haggleShots are images they sent while haggling. A paid claim that
-	// agrees takes them as proof: a screenshot often comes with
+	// haggleShots are images they sent since the bot's last price. A paid
+	// claim that agrees takes them as proof: a screenshot often comes with
 	// "transferred", before the reply debounce reads the text.
 	haggleShots []*events.Message
 	// claimedAt is when they agreed by saying they paid at the bot's price,
@@ -967,7 +967,11 @@ func (n *negotiation) handle(evt any) {
 				// replays it; one the turn also sees live counts once.
 				ss.lateShots = append(ss.lateShots, e)
 			}
-		} else if ss != nil && ss.state == sessionNegotiating && !ss.started.IsZero() && len(ss.haggleShots) < maxLateShots {
+		} else if ss != nil && ss.state == sessionNegotiating && !ss.started.IsZero() {
+			// Keep the newest: the screenshot comes last.
+			if len(ss.haggleShots) >= maxLateShots {
+				ss.haggleShots = ss.haggleShots[1:]
+			}
 			ss.haggleShots = append(ss.haggleShots, e)
 		}
 		n.mu.Unlock()
@@ -2149,6 +2153,11 @@ func (ss *session) claimSayLocked(next haggleState) bool {
 		return false
 	}
 	n.mu.Lock()
+	if next.ask != ss.hs.ask {
+		// A payment for this price comes after it; earlier images aren't
+		// proof of one.
+		ss.haggleShots = nil
+	}
 	ss.hs = next
 	n.mu.Unlock()
 	return true
@@ -2188,13 +2197,17 @@ func (ss *session) agreeLocked(st step) handled {
 	// with their claim if they say they already paid.
 	if to, ok := n.m.sellerFor(ctx, n.t, int64(st.agree)*100, 0); ok && to != n.t.ID {
 		var claimedAt time.Time
+		var shots []*events.Message
 		if st.paidClaim {
 			claimedAt = time.Now()
+			n.mu.Lock()
+			shots = ss.haggleShots
+			n.mu.Unlock()
 		}
 		// A meal not negotiating yet would restore them as a plain agreed
 		// buyer and ask them to pay again; the honoured check below parks
 		// them for you instead.
-		if (claimedAt.IsZero() || n.m.negotiating(to)) && n.passAgreed(ctx, ss, to, amount, next, started, claimedAt) {
+		if (claimedAt.IsZero() || n.m.negotiating(to)) && n.passAgreed(ctx, ss, to, amount, next, started, claimedAt, shots) {
 			return handledEnded
 		}
 	}
@@ -2638,7 +2651,7 @@ func (n *negotiation) isMoved(peer types.JID) bool {
 // passAgreed hands a buyer who just agreed amount to task to in the pool,
 // which asks them to pay. It reports false, leaving them here, when the
 // store refuses.
-func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amount string, next haggleState, started, claimedAt time.Time) bool {
+func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amount string, next haggleState, started, claimedAt time.Time, shots []*events.Message) bool {
 	ok, err := n.m.st.PassSellTaskBuyer(ctx, n.t.ID, to, ss.buyer.String(), amount, next.store(started), time.Now())
 	if err != nil || !ok {
 		n.log.Warn("could not pass an agreed buyer to another task in the pool", "to", to, "buyer", ss.buyer, "amount", amount, "err", err)
@@ -2648,7 +2661,7 @@ func (n *negotiation) passAgreed(ctx context.Context, ss *session, to int64, amo
 	notify := context.WithoutCancel(ctx)
 	n.m.notePassed(notify, n.t.ID, to, ss.buyer.String(), paise(amount))
 	n.m.event(notify, store.SellEvent{TaskID: to, Peer: ss.buyer.String(), Kind: store.EventAgreed, N: paise(amount)})
-	n.m.adoptPassed(notify, to, ss.buyer.String(), claimedAt)
+	n.m.adoptPassed(notify, to, ss.buyer.String(), claimedAt, shots)
 	return true
 }
 
@@ -2657,6 +2670,7 @@ func (n *negotiation) drop(peer types.JID) {
 	n.mu.Lock()
 	if ss := n.sessions[peer]; ss != nil {
 		ss.state = sessionEnded
+		ss.haggleShots = nil
 		n.wakeLocked()
 	}
 	n.moved[peer] = true
@@ -2671,8 +2685,9 @@ func (n *negotiation) drop(peer types.JID) {
 // by a late reply. A task that is selling to someone else already leaves
 // them in the store, for its own end to pass on again.
 // claimedAt, when set, is when an agreed buyer said they had already paid
-// the price (see session.claimedAt).
-func (n *negotiation) adopt(b store.SellBuyer, claimedAt time.Time) {
+// the price (see session.claimedAt), and shots the images they sent as
+// proof on the task that passed them.
+func (n *negotiation) adopt(b store.SellBuyer, claimedAt time.Time, shots []*events.Message) {
 	peer, err := types.ParseJID(b.Peer)
 	if err != nil {
 		return
@@ -2696,9 +2711,10 @@ func (n *negotiation) adopt(b store.SellBuyer, claimedAt time.Time) {
 		// A new agreement here, as in agreeLocked: nothing from an earlier
 		// turn on this task carries over.
 		ss.late, ss.lapsed, ss.lateShots, ss.paidClaim = false, false, nil, false
-		ss.claimedAt, ss.imaged = time.Time{}, false
+		ss.claimedAt, ss.imaged, ss.haggleShots = time.Time{}, false, nil
 		if !claimedAt.IsZero() {
 			ss.paidClaim, ss.latePaid, ss.claimedAt = true, true, claimedAt
+			ss.lateShots, ss.imaged = shots, len(shots) > 0
 			n.pay.setPriority(peer, math.MaxInt64)
 		}
 		n.pay.requeue(peer)

@@ -315,9 +315,10 @@ var (
 	// paidDecimal is an amount with paise on a paid message, which
 	// digitNumbers skips: "paid 20.00".
 	paidDecimal = regexp.MustCompile(`\b(\d{1,3})\.(\d{1,2})\b`)
-	// paidClock is a clock time on a paid message: "at 12.30", "12:30",
-	// "1.15pm". It isn't an amount.
-	paidClock = regexp.MustCompile(`\b(?:at|around|by)\s+\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\b\.?)?|@\s*\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}\.\d{2}\s*[ap]\.?m\b\.?`)
+	// paidClock is a clock time on a paid message, not an amount: any
+	// "12:30", one with am/pm ("1.15pm"), or "at 12.30" with an hour of 1
+	// to 12 and minutes other than 00. "@20.00" and "at 10.00" are amounts.
+	paidClock = regexp.MustCompile(`\b\d{1,2}:\d{2}(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}\.\d{2}\s*[ap]\.?m\b\.?|\b(?:at|around|by)\s+(?:0?[1-9]|1[0-2])\.(?:[1-5]\d|0[1-9])\b`)
 	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",

@@ -33,7 +33,7 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	// isn't a yes to the quote.
 	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}, {"paid 20", "transferred"}, {"sent 20 and 15"},
 		{"sent 20 2 min ago"}, {"paid 20 5 mins ago"}, {"paid 20.00"}, {"paid ₹20.00"}, {"sent 30.50"},
-		{"sent 30", "20"}, {"20", "sent 30"}} {
+		{"sent 30", "20"}, {"20", "sent 30"}, {"paid @20.00 rs"}, {"paid at 20.00"}, {"paid at 10.00"}} {
 		s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false)
 		if s.agree != 0 || !s.paidClaim {
 			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
@@ -381,4 +381,38 @@ func TestPaidAfterQuoteScreenshotWithTheText(t *testing.T) {
 			}
 		})
 	}
+}
+
+// In a pool, a screenshot sent with "transferred" moves with the claim:
+// the other meal sends the QR on it without asking for another.
+func TestPaidAfterQuoteInPoolKeepsTheScreenshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f, _ := screenshotFixture(t, map[string]payshot.Receipt{
+			"a50": paidShot(50, "Shourya Dixit", "505"),
+		}, nil)
+		m := f.negotiatingManager(ctx, 45)
+		if _, err := m.Start(ctx, 0, f.date, "lunch", 55, 60, ""); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		second, err := m.Start(ctx, 0, f.date, "lunch#2", 40, 50, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "40?"))
+		settle()
+		f.shot(buyerA, "a50")
+		f.conn.emit(dm(buyerA, "transferred"))
+		settle()
+		got := texts(sentTo(f.conn.messages(), buyerA))
+		if len(got) != 2 || got[1] != "[QR]" {
+			t.Fatalf("A got %q, want the ₹50 counter then the meal QR", got)
+		}
+		if task := f.task(second); task.State != store.TaskSold {
+			t.Fatalf("second task is %s (%s)", task.State, task.Detail)
+		}
+	})
 }

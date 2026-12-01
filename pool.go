@@ -11,6 +11,7 @@ import (
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 
 	"messwa/internal/config"
@@ -412,7 +413,7 @@ func (m *sellManager) passOn(ctx context.Context, t store.SellTask) map[string]b
 			agreed = paise(b.Agreed)
 		}
 		m.notePassed(ctx, t.ID, to, b.Peer, agreed)
-		m.adoptPassed(ctx, to, b.Peer, time.Time{})
+		m.adoptPassed(ctx, to, b.Peer, time.Time{}, nil)
 	}
 	return moved
 }
@@ -433,7 +434,7 @@ func (m *sellManager) negotiating(id int64) bool {
 	return rt != nil && rt.neg.Load() != nil
 }
 
-func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string, claimedAt time.Time) {
+func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string, claimedAt time.Time, shots []*events.Message) {
 	rt := m.runningTask(to)
 	if rt == nil {
 		return
@@ -454,7 +455,7 @@ func (m *sellManager) adoptPassed(ctx context.Context, to int64, peer string, cl
 	}
 	for _, b := range buyers {
 		if b.Peer == peer {
-			n.adopt(b, claimedAt)
+			n.adopt(b, claimedAt, shots)
 			return
 		}
 	}
