@@ -5,17 +5,17 @@
 
 // ---------- payment trust ----------
 
-// The trust slider's three stops and the flags each one sets. Whether a
-// screenshot counts at all is the "paid via" blank (sell.accept_payment_images);
-// the slider sets the rest.
-//   0 trust everything:  a blank WhatsApp Pay notice counts, no name check
-//   1 check screenshots: a blank notice doesn't count, the bot reads the
-//                        amount on a screenshot, no name check
+// The screenshot trust slider's three stops and the flags each one sets.
+// Screenshots always count; a WhatsApp Pay notice with no amount is its own
+// switch under Advanced (sell.accept_truncated_payments).
+//   0 trust everything:  a screenshot the bot can't read counts, no name check
+//   1 check screenshots: the bot must read the amount on a screenshot, no
+//                        name check
 //   2 check name too:    as 1, and a read screenshot must name the payee
 const TRUST_STOPS = ['Trust everything', 'Check screenshots', 'Check name too'];
 
 // trustStop returns the stop the flags in v match, or null when they match
-// none (a blank notice counts but a name is set). The page keeps such a
+// none (unreadable screenshots count but a name is set). The page keeps such a
 // mix as it is until the slider moves.
 function trustStop(v) {
   const blank = !!v['sell.accept_unreadable_payments'];

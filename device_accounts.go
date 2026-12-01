@@ -96,6 +96,9 @@ func accountConfig(ctx context.Context, cfg *config.Config, st *store.Store, id 
 	if dir != cfg.StateDir {
 		c.MCP.SellTasks = cfg.Live().MCP.NewUserSellTasks
 		c.Sell = config.Default().Sell
+		// accept_payment_images is no longer a per-user setting: keep
+		// config.toml's value so false turns screenshots off for everyone.
+		c.Sell.AcceptPaymentImages = cfg.File().Sell.AcceptPaymentImages
 		c.Sales = config.Sales{}
 		c.Alerts = config.Default().Alerts
 	}
@@ -207,7 +210,11 @@ func (m *deviceAccounts) server(ctx context.Context, id int64) (*mcpserver.Serve
 			}
 			return proxyPortal{stateDir: cfg.StateDir, real: func(ctx context.Context) (mealPortal, error) { return m.acc.Portal(ctx, id) }, friends: st.FriendMeal}, nil
 		}, newOwnGroupLog(accountCtx, cfg, st, client))
+	var notices atomic.Pointer[sellNotices]
 	sell.notify = func() {
+		if sn := notices.Load(); sn != nil {
+			sn.Invalidate()
+		}
 		m.hub.Notify()
 		wakeNotifier()
 	}
@@ -223,6 +230,8 @@ func (m *deviceAccounts) server(ctx context.Context, id int64) (*mcpserver.Serve
 		a.srv.Device = nil
 		a.srv.SetSellTasks(nil)
 	} else {
+		sn := newSellNotices(id, a.srv, st, m.acc, accountLog)
+		notices.Store(sn)
 		n := notify.NewDispatcher(notify.DispatcherConfig{
 			UserID: id,
 			Store:  st,
@@ -234,6 +243,7 @@ func (m *deviceAccounts) server(ctx context.Context, id int64) (*mcpserver.Serve
 				}
 				return attentionToNotifyItems(a.srv.Attention(ctx, id))
 			},
+			Notices: sn.Notices,
 			BaseURL: func() string { return m.cfg.Dash.BaseURL() },
 			Log:     accountLog,
 			Now:     m.clock,

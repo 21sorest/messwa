@@ -147,8 +147,7 @@ func TestSetupUPI(t *testing.T) {
 	if res.StatusCode != 200 || got.UPI != "asha@okaxis" {
 		t.Fatalf("PUT = %d %+v", res.StatusCode, got)
 	}
-	// The UPI QR only goes out when screenshots count, so saving turns
-	// that on.
+	// Screenshots count by default, so saving the UPI ID is enough for the QR.
 	if l := cfg.Live(); l.Sell.UPI != "asha@okaxis" || !l.Sell.AcceptPaymentImages {
 		t.Fatalf("live sell = %+v", l.Sell)
 	}

@@ -219,11 +219,12 @@ func Default() *Config {
 			// WhatsApp replies come in minutes, not seconds. In the
 			// 12 Nov dinner test 6 of 9 buyers timed out at 2m and the
 			// meal went to one who wrote just after.
-			NegotiationSilence: duration{10 * time.Minute},
-			OwnWording:         true,
+			NegotiationSilence:  duration{10 * time.Minute},
+			OwnWording:          true,
+			AcceptPaymentImages: true,
 			// Linked devices sometimes get a WhatsApp Pay message with no
 			// amount; the 17 Nov dinner buyer paid and got no QR.
-			AcceptUnreadablePayments: true,
+			AcceptTruncatedPayments: true,
 		},
 		Alerts: defaultAlerts(),
 	}

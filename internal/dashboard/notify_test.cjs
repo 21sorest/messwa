@@ -40,11 +40,13 @@ test('a card save keeps every other saved value', () => {
   assert.deepEqual(changedValues(state, { b: [1] }), {});
 });
 
-test('every attention kind has a label and a colour', () => {
+test('every alert kind has a label and a colour', () => {
   for (const [k, label, tone] of NOTIFY_KINDS) {
     assert.ok(k && label);
-    assert.ok(tone === 'red' || tone === 'egg');
+    assert.ok(tone === 'red' || tone === 'egg' || tone === 'green');
   }
+  const kinds = NOTIFY_KINDS.map(([k]) => k);
+  assert.ok(kinds.includes('sell_reminder') && kinds.includes('sold'));
 });
 
 test('the tab title counts open items', () => {

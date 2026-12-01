@@ -61,8 +61,7 @@ func mockChatCmd(ctx context.Context, cfg *config.Config, log *slog.Logger, args
 	defer st.Close()
 
 	// The mock sells from defaults plus your meal times, not your saved
-	// settings, so the page's UPI and screenshot switches are the ones
-	// that count.
+	// settings, so the page's UPI field is the one that counts.
 	mcfg := config.Default()
 	mcfg.Timezone, mcfg.Meals = cfg.Timezone, cfg.Meals
 	group := types.NewJID("120363999999999999", types.GroupServer)
@@ -72,7 +71,7 @@ func mockChatCmd(ctx context.Context, cfg *config.Config, log *slog.Logger, args
 		{JID: "912222222222@s.whatsapp.net", Name: "Ravi"},
 	}}
 	mcfg.ApplySaved(nil)
-	if err := m.setSettings(*upi, true); err != nil {
+	if err := m.setSettings(*upi); err != nil {
 		return err
 	}
 	m.sells = newSellManager(ctx, mcfg, log, st, m.conn, m.conn.send,
@@ -104,21 +103,17 @@ type mockChat struct {
 	buyers   []mockBuyer
 	tasks    []int64
 	upi      string
-	images   bool
 	nextUser int
 }
 
-func (m *mockChat) setSettings(upi string, images bool) error {
+func (m *mockChat) setSettings(upi string) error {
 	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
-	live, err := m.cfg.Update(config.Settings{
-		"sell.upi":                   raw(upi),
-		"sell.accept_payment_images": raw(images),
-	})
+	live, err := m.cfg.Update(config.Settings{"sell.upi": raw(upi)})
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
-	m.upi, m.images = live.Sell.UPI, images
+	m.upi = live.Sell.UPI
 	m.mu.Unlock()
 	return nil
 }
@@ -149,10 +144,10 @@ func (m *mockChat) setClock(ctx context.Context, hhmm string) error {
 	}
 	m.cfg.SetLocation(loc)
 	m.mu.Lock()
-	upi, images := m.upi, m.images
+	upi := m.upi
 	m.mu.Unlock()
 	// Update rebuilds Live from the file config, which now has loc.
-	return m.setSettings(upi, images)
+	return m.setSettings(upi)
 }
 
 func (m *mockChat) taskIDs() []int64 {
@@ -179,13 +174,12 @@ func (m *mockChat) routes() http.Handler {
 	mux.HandleFunc("GET /api/state", m.state)
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			UPI    string `json:"upi"`
-			Images bool   `json:"images"`
+			UPI string `json:"upi"`
 		}
 		if !mockRead(w, r, &in) {
 			return
 		}
-		if err := m.setSettings(in.UPI, in.Images); err != nil {
+		if err := m.setSettings(in.UPI); err != nil {
 			mockError(w, err)
 			return
 		}
@@ -327,7 +321,7 @@ func (m *mockChat) state(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	buyers := append([]mockBuyer(nil), m.buyers...)
 	ids := append([]int64(nil), m.tasks...)
-	upi, images := m.upi, m.images
+	upi := m.upi
 	m.mu.Unlock()
 	tasks := []mockTask{}
 	for _, id := range ids {
@@ -356,7 +350,7 @@ func (m *mockChat) state(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"version": version, "group": m.conn.group.String(), "buyers": buyers, "messages": msgs,
-		"tasks": tasks, "upi": upi, "images": images, "meals": meals, "next_meal": next,
+		"tasks": tasks, "upi": upi, "meals": meals, "next_meal": next,
 		"clock": now.In(m.cfg.Location()).Format("15:04"), "pretend": m.cfg.Location().String() != m.cfg.Timezone,
 	})
 }

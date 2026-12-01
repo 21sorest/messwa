@@ -69,15 +69,16 @@ func deliverQR(ctx context.Context, cfg *config.Config, log *slog.Logger, args [
 			return errors.New("choose -peer, or -group/-group-count, or set groups or group_count under [sell] in the config")
 		}
 	} else {
-		// A -peer sale takes only the two payment settings.
+		// A -peer sale takes only the payment settings.
 		sell.AcceptPaymentImages = cfg.Sell.AcceptPaymentImages
 		if overrides.paymentImages != nil {
 			sell.AcceptPaymentImages = *overrides.paymentImages
 		}
 		sell.UPI, sell.PayeeName = cfg.Sell.UPI, cfg.Sell.PayeeName
 		sell.AcceptUnreadablePayments = cfg.Sell.AcceptUnreadablePayments
+		sell.AcceptTruncatedPayments = cfg.Sell.AcceptTruncatedPayments
 		if overrides.unreadable != nil {
-			sell.AcceptUnreadablePayments = *overrides.unreadable
+			sell.AcceptTruncatedPayments = *overrides.unreadable
 		}
 	}
 	groupMode := len(sell.Groups) > 0
@@ -128,17 +129,20 @@ func deliverQR(ctx context.Context, cfg *config.Config, log *slog.Logger, args [
 	s := &sale{
 		log: log, loc: cfg.Location(), date: *date, meal: *meal, end: slot.End, cfg: cfg,
 		image: data, testImage: *qr == "", imageHash: fmt.Sprintf("%x", sha256.Sum256(data)),
-		diagnostics: *diagnostics, assumeUnreadable: sell.AcceptUnreadablePayments, assumeTruncated: sell.AcceptUnreadablePayments, acceptImages: sell.AcceptPaymentImages,
+		diagnostics: *diagnostics, assumeUnreadable: sell.AcceptUnreadablePayments, assumeTruncated: sell.AcceptTruncatedPayments, acceptImages: sell.AcceptPaymentImages,
 		upi: sell.UPI, reader: screenshotReader(), payeeName: sell.PayeeName,
 	}
 	switch {
 	case s.acceptImages && s.reader != nil:
 		fmt.Fprintln(os.Stderr, "accept_payment_images is on with GEMINI_API_KEY: the bot reads each payment screenshot and sends the meal QR once they add up to the price. A screenshot can be faked; check your UPI app.")
+		if s.assumeUnreadable {
+			fmt.Fprintln(os.Stderr, "accept_unreadable_payments is on: a screenshot the bot couldn't read counts as payment of the agreed price. Check your UPI app before trusting the sale.")
+		}
 	case s.acceptImages:
 		fmt.Fprintln(os.Stderr, "accept_payment_images is on: an image the buyer sends after the payment prompt counts as payment. Nothing verifies it; check your UPI app before trusting the sale. Set GEMINI_API_KEY to have the bot read the amount.")
 	}
-	if s.assumeUnreadable {
-		fmt.Fprintln(os.Stderr, "accept_unreadable_payments is on: a WhatsApp Pay message with no readable amount counts as payment of the agreed price. Check your UPI app before trusting the sale.")
+	if s.assumeTruncated {
+		fmt.Fprintln(os.Stderr, "accept_truncated_payments is on: a WhatsApp Pay message with no readable amount counts as payment of the agreed price. Check your UPI app before trusting the sale.")
 	}
 	var extras []string
 	if *portalQR {

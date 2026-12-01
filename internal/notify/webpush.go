@@ -33,8 +33,10 @@ type WebPushChannel struct {
 }
 
 var (
-	_ Channel    = (*WebPushChannel)(nil)
-	_ TextSender = (*WebPushChannel)(nil)
+	_ Channel      = (*WebPushChannel)(nil)
+	_ TextSender   = (*WebPushChannel)(nil)
+	_ NoticeSender = (*WebPushChannel)(nil)
+	_ NoticeReady  = (*WebPushChannel)(nil)
 )
 
 // NewWebPushChannel constructs a Web Push notification channel.
@@ -103,6 +105,44 @@ func (c *WebPushChannel) SendText(ctx context.Context, userID int64, text string
 		URL:   "./",
 		Badge: c.currentBadge(ctx),
 		ID:    "messwa-recap",
+	}))
+}
+
+// NoticeReady implements NoticeReady so users without any subscribed push
+// device do not trigger notice queries (such as mess portal reads).
+func (c *WebPushChannel) NoticeReady(ctx context.Context, userID int64) (bool, error) {
+	if c.sender == nil {
+		return false, nil
+	}
+	n, err := c.sender.CountSubscriptions(ctx, userID)
+	return n > 0, err
+}
+
+// SendNotice implements NoticeSender. The badge stays at the attention
+// count, since a notice isn't something that needs you.
+func (c *WebPushChannel) SendNotice(ctx context.Context, userID int64, n Notice) error {
+	if c.sender == nil {
+		return fmt.Errorf("%w: web push sender not configured", ErrChannelUnavailable)
+	}
+	cnt, err := c.sender.CountSubscriptions(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if cnt == 0 {
+		return fmt.Errorf("%w: no push devices", ErrChannelUnavailable)
+	}
+	url := n.URL
+	if url == "" {
+		url = "./"
+	}
+	return noDevices(c.sender.Send(ctx, userID, webpush.Message{
+		Title: cleanLine(n.Title),
+		Body:  cleanLine(n.Body),
+		Tag:   n.ID,
+		URL:   url,
+		Badge: c.currentBadge(ctx),
+		ID:    n.ID,
+		Kind:  n.Kind,
 	}))
 }
 

@@ -123,6 +123,9 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate: %w", err)
 		}
 	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS qr_deliveries_sent_at ON qr_deliveries(sent_at) WHERE state='sent'`); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	for _, col := range append(sellBuyerColumns, sellActionColumns...) {
 		if _, err := db.Exec("ALTER TABLE sell_task_buyers ADD COLUMN " + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("migrate: %w", err)

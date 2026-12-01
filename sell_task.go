@@ -1091,7 +1091,7 @@ func (m *sellManager) runTask(ctx context.Context, t store.SellTask, s *sale, rt
 	// Autopilot has nobody to ask about a WhatsApp Pay payment with no
 	// readable amount, and it is almost always a real payment, so it sends
 	// the QR and Home asks you to check your UPI app.
-	s.assumeTruncated = settings.AcceptUnreadablePayments || t.Autopilot
+	s.assumeTruncated = settings.AcceptTruncatedPayments || t.Autopilot
 	queue := newOfferQueue()
 	rt.queue.Store(queue)
 	s.joined = queue
