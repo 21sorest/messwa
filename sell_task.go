@@ -970,8 +970,12 @@ func (m *sellManager) launch(t store.SellTask, s *sale, ready chan struct{}) {
 		gate.active.Store(false)
 		state, detail := m.outcome(ctx, err)
 		if state == store.TaskSold {
-			if kind, err := m.st.PaymentKind(context.WithoutCancel(ctx), t.Date, t.Meal); err == nil && kind == store.PaidByImage {
+			switch kind, err := m.st.PaymentKind(context.WithoutCancel(ctx), t.Date, t.Meal); {
+			case err != nil:
+			case kind == store.PaidByImage:
 				detail = "QR sent for an image the buyer sent after the payment prompt; the payment is NOT verified, check your UPI app"
+			case kind == store.PaidUnreadable:
+				detail = "QR sent for a WhatsApp Pay payment with no readable amount; the payment is NOT verified, check your UPI app"
 			}
 		}
 		if state == "" {
@@ -1084,9 +1088,10 @@ func (m *sellManager) runTask(ctx context.Context, t store.SellTask, s *sale, rt
 	s.upi = settings.UPI
 	s.reader, s.payeeName = screenshotReader(), settings.PayeeName
 	s.assumeUnreadable = settings.AcceptUnreadablePayments && !t.Autopilot
-	// A shortened WhatsApp Pay copy is usually a real payment, so it
-	// counts on autopilot too.
-	s.assumeTruncated = settings.AcceptTruncatedPayments
+	// Autopilot has nobody to ask about a WhatsApp Pay payment with no
+	// readable amount, and it is almost always a real payment, so it sends
+	// the QR and Home asks you to check your UPI app.
+	s.assumeTruncated = settings.AcceptTruncatedPayments || t.Autopilot
 	queue := newOfferQueue()
 	rt.queue.Store(queue)
 	s.joined = queue

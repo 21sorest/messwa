@@ -17,7 +17,7 @@ const sell = (more = {}) => ({
 });
 const state = (more = {}) => ({
   name: 'asha', status: 'pending', canStoreKeys: true, keySet: false,
-  wa: { linked: false, pairing: true, qr: 'data:x' }, codeMode: false, phone: '',
+  wa: { linked: false, pairing: true, qr: 'data:x' }, qrMode: false, phone: '',
   sell: null, upi: '', acks: {}, edit: null, errors: {}, ...more,
 });
 // A plan's keys, and the ids of what it asks with.
@@ -49,16 +49,29 @@ test('without a secret key the chat warns and moves on to WhatsApp', () => {
   assert.equal(end.ask.chips[0].disabled, true);
 });
 
-test('the WhatsApp step offers a QR, or a phone code', () => {
+test('the WhatsApp step asks for a number first, with a QR on request', () => {
   let p = chatPlan(state({ keySet: true }));
-  assert.deepEqual(keys(p).slice(-2), ['wa-q', 'wa-qr']);
-  assert.equal(p.items.at(-1).qr, 'data:x');
-  assert.deepEqual(asks(p), ['phone']);
+  assert.deepEqual(keys(p).slice(-2), ['wa-q', 'wa-phone-q']);
+  assert.deepEqual(asks(p), ['phone', 'qr']);
 
-  p = chatPlan(state({ keySet: true, codeMode: true, phone: '+91 90000 00000', wa: { linked: false, pairing: true, code: 'ABCD1234' } }));
-  assert.deepEqual(keys(p).slice(-4), ['wa-mode', 'wa-phone-q', 'wa-phone-a', 'wa-code']);
+  p = chatPlan(state({ keySet: true, phone: '+91 90000 00000', wa: { linked: false, pairing: true, code: 'ABCD1234' } }));
+  assert.deepEqual(keys(p).slice(-3), ['wa-phone-q', 'wa-phone-a', 'wa-code']);
   assert.equal(p.items.at(-1).code, 'ABCD1234');
   assert.deepEqual(asks(p), ['phone', 'qr']);
+
+  p = chatPlan(state({ keySet: true, qrMode: true }));
+  assert.deepEqual(keys(p).slice(-3), ['wa-q', 'wa-mode', 'wa-qr']);
+  assert.equal(p.items.at(-1).qr, 'data:x');
+  assert.deepEqual(asks(p), ['phone']);
+});
+
+test('a code that ran out says so, but not while a new one loads', () => {
+  const base = { keySet: true, phone: '+91 90000 00000', codeSeen: true, wa: { linked: false, pairing: true, code: '' } };
+  assert.equal(chatPlan(state(base)).items.at(-1).key, 'wa-code-gone');
+  assert.equal(chatPlan(state({ ...base, codeLoading: true })).items.at(-1).key, 'wa-phone-a');
+  assert.equal(chatPlan(state({ ...base, errors: { code: 'bad number' } })).items.at(-1).key, 'code-err');
+  // A rejected number, then QR and back, never had a code to run out.
+  assert.equal(chatPlan(state({ ...base, codeSeen: false })).items.at(-1).key, 'wa-phone-a');
 });
 
 test('before WhatsApp answers, the bot is typing', () => {
@@ -160,7 +173,7 @@ test('groups must be saved before going on, even with a UPI ID set', () => {
 });
 
 test('a rejected phone number keeps its error next to the WhatsApp one', () => {
-  const p = chatPlan(state({ keySet: true, codeMode: true, phone: '12', wa: { linked: false, pairing: true }, errors: { code: 'bad number' } }));
+  const p = chatPlan(state({ keySet: true, phone: '12', wa: { linked: false, pairing: true }, errors: { code: 'bad number' } }));
   assert.equal(p.items.at(-1).key, 'code-err');
   assert.deepEqual(asks(p), ['phone', 'qr']);
 });

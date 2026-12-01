@@ -34,6 +34,7 @@ const sentPicture = (b) => has(b, 'image') && !has(b, 'qr_sent') && b.state !== 
 function reason(b) {
   const n = b.note || '';
   if (b.refund) return ['₹', `REFUND ${rup(b.refund)}`];
+  if (b.refund_unknown) return ['₹', 'REFUND, CHECK UPI'];
   if (/lowest/.test(n)) return ['↓', 'BELOW LOWEST'];
   if (/couldn't read|could not read/.test(n)) return ['?', 'UNREADABLE'];
   if (/other than WhatsApp Pay/.test(n)) return ['₹', 'OTHER PAYMENT'];
@@ -55,7 +56,7 @@ function look(b, v) {
   if (b.state === 'bought') return { cls: 'won', badge: '✓', chip: rup(b.asked || b.agreed || price), tone: C.veg };
   // Once the task is over a parked buyer no longer needs you, unless they
   // paid and are owed a refund.
-  if (b.refund || (b.state === 'parked' && v.state === 'active')) return { cls: 'need', badge: '!', chip: b.offer ? rup(b.offer) : reason(b)[0], tone: C.red };
+  if (b.refund || b.refund_unknown || (b.state === 'parked' && v.state === 'active')) return { cls: 'need', badge: '!', chip: b.offer ? rup(b.offer) : reason(b)[0], tone: C.red };
   if (b.state === 'offered') return { cls: 'pay', ring: true, chip: '', tone: C.veg };
   if (sentPicture(b)) return { cls: 'chk', badge: '?', chip: `🖼${b.agreed || b.asked ? rup(b.agreed || b.asked) : ''}`, tone: C.egg };
   if (b.state === 'agreed') return { cls: 'wait', chip: `⏳${rup(b.agreed)}`, tone: C.gold };
@@ -178,7 +179,7 @@ const closeButton = () => {
 function mainBuyer(v) {
   const rank = (b) => {
     const c = look(b, v).cls;
-    if (b.refund || sentPicture(b) || c === 'need' || (c === 'chk' && v.state === 'active')) return 0;
+    if (b.refund || b.refund_unknown || sentPicture(b) || c === 'need' || (c === 'chk' && v.state === 'active')) return 0;
     return c === 'pay' || c === 'won' || (v.pay && v.pay.buyer === b.key) ? 1 : 2;
   };
   const lastAt = (b) => Math.max(b.joined || 0, ...b.events.map((e) => e.at || 0));

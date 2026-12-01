@@ -144,7 +144,9 @@ function cardSpec(item, when = '') {
         icon: 'refund', tone: 'bad', title: amt ? `Refund ${homeAmt(amt)}` : 'Refund due',
         sub: sub(who ? `to ${who[1]}` : item.detail, when),
         action: amt ? { kind: 'href', label: `Pay ${homeAmt(amt)}`, href: refundLink(amt) } : open(),
-        alt: !amt ? null : item.task ? open('Open sale')
+        // With no amount (WhatsApp didn't show it) you ask them what they sent.
+        alt: !amt ? (item.phone ? { kind: 'href', label: 'Chat', href: `https://wa.me/${item.phone.replace(/\D/g, '')}` } : null)
+          : item.task ? open('Open sale')
           : item.phone ? { kind: 'href', label: 'Chat', href: `https://wa.me/${item.phone.replace(/\D/g, '')}` } : null,
       };
     }
@@ -164,6 +166,16 @@ function cardSpec(item, when = '') {
       };
     case 'delivery':
       return { icon: 'qr', tone: 'warn', title: 'Did the QR reach them?', sub: when, action: open() };
+    case 'payment': {
+      // The QR went out for a WhatsApp Pay message with no amount.
+      const who = /^(.+?) got the QR/.exec(item.detail || '');
+      return {
+        icon: 'coin', tone: 'warn', title: item.amount > 0 ? `Check you got ${homeAmt(item.amount)}` : 'Check the payment',
+        sub: sub(who ? `from ${who[1]}` : '', when),
+        action: open(),
+        alt: item.phone ? { kind: 'href', label: 'Chat', href: `https://wa.me/${item.phone.replace(/\D/g, '')}` } : null,
+      };
+    }
     case 'blocked':
       return { icon: 'stop', tone: 'bad', title: 'Sale blocked', sub: sub(item.detail, when), action: open('Open sale', true) };
     case 'schedule':

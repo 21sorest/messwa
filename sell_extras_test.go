@@ -549,3 +549,47 @@ func TestStartExtrasBlockedByMainMealBuyerOnFreshPost(t *testing.T) {
 		}
 	})
 }
+
+// The same with a WhatsApp Pay payment that has no amount: the refund is
+// recorded as unknown, not as the price the bot assumed.
+func TestUnreadableEggRefusedByClaimGuardRefundsUnknown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		f.cfg.Sell.AcceptTruncatedPayments = true
+		ep := &fakeExtraPortal{
+			fakeMealPortal: fakeMealPortal{mess: "kadamba-nonveg"},
+			extras: []portal.ExtraRegistration{
+				{ID: "e1", Date: f.date, Meal: "lunch", Mess: "kadamba-nonveg", Name: "Egg", Rate: "1500"},
+			},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.manager(ctx)
+		m.portalFor = func(context.Context, int64) (mealPortal, error) { return ep, nil }
+
+		res, err := m.StartExtras(ctx, 0, f.date, "lunch", "Egg", 1, 15, 15, time.Time{}, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "egg?"))
+		synctest.Wait()
+		ep.extras = nil
+
+		time.Sleep(2 * time.Second)
+		f.conn.emit(blankPayment(buyerA, "pay-egg-blank"))
+		synctest.Wait()
+		time.Sleep(50 * time.Second)
+		synctest.Wait()
+
+		if task := f.task(res.IDs[0]); task.State == store.TaskSold {
+			t.Fatalf("egg sold with nothing left on the portal: %+v", task)
+		}
+		if b := buyerState(t, f, res.IDs[0], buyerA); b.Refund != store.RefundUnknown {
+			t.Fatalf("A = %+v, want refund %q", b, store.RefundUnknown)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}

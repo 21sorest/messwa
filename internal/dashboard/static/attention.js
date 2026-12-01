@@ -16,6 +16,7 @@ const ATTN_KIND = {
   schedule: ['SCHEDULE', 'red'],
   whatsapp: ['OFFLINE', 'red'],
   delivery: ['CHECK QR', 'egg'],
+  payment: ['CHECK PAY', 'egg'],
   post: ['NOT POSTED', 'egg'],
   rule: ['RULE', 'egg'],
 };

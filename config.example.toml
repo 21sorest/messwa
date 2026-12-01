@@ -211,8 +211,9 @@ accept_unreadable_payments = false
 # a payment with no amount or currency; the bot asks the phone for the full
 # message for up to 40 seconds first, and only then assumes. Anyone who can
 # make WhatsApp deliver such a message gets the QR without paying, so check
-# your UPI app after. On by default, autopilot included; the settings page
-# has it under Advanced. Applies to group offers, sell tasks and deliver-qr
+# your UPI app after. On by default; the settings page has it under
+# Advanced. Autopilot always assumes, and Home shows a Check payment card
+# for the sale. Applies to group offers, sell tasks and deliver-qr
 # -peer; -assume-unreadable-payment overrides it for one run.
 accept_truncated_payments = true
 # Smart haggle: a negotiating sell task holds out for the meal's usual price

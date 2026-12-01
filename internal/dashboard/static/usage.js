@@ -436,7 +436,7 @@ function renderMix(users) {
   const sales = users.filter(live).flatMap((u) => stats(u).sales);
   const paid = sales.filter((s) => s.state === 'sold' || s.state === 'sending');
   const parts = [
-    ['WhatsApp Pay', 'u-sold', paid.filter((s) => !s.paid_by)],
+    ['WhatsApp Pay', 'u-sold', paid.filter((s) => !s.paid_by || s.paid_by === 'unreadable')],
     ['Screenshot', 'u-img', paid.filter((s) => s.paid_by === 'image')],
     ['By hand', 'u-man', paid.filter((s) => s.paid_by === 'other' || s.paid_by === 'manual')],
     ['Handed off', 'u-hand', sales.filter((s) => s.state === 'handoff')],

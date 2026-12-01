@@ -798,3 +798,39 @@ func TestOfflineDoesNotConsumeRetryBudget(t *testing.T) {
 		t.Fatalf("after offline flaps + transient error sent %d messages, want 1", got)
 	}
 }
+
+// A payment check alerts under the QR checks switch ("delivery"), so a
+// saved kind list without "payment" still gets it, and turning QR checks
+// off silences it.
+func TestPaymentCheckRidesOnDeliveryKind(t *testing.T) {
+	for _, kinds := range [][]string{{"delivery"}, {"refund"}} {
+		ctx := context.Background()
+		st := openTestStore(t)
+		cfg := config.Default()
+		cfg.Alerts.WhatsApp = true
+		cfg.Alerts.QuietStart, cfg.Alerts.QuietEnd = "", ""
+		cfg.Alerts.Kinds = kinds
+		wa := &fakeWhatsApp{connected: true, selfJID: types.NewJID("919876543210", types.DefaultUserServer)}
+		now := istTime(t, 12, 0, 0)
+		items := []Item{{ID: "p1", Kind: "payment", Title: "Check payment", Detail: "Asha got the QR for ₹60, but WhatsApp didn't show how much they paid.", Meal: "dinner"}}
+		d := NewDispatcher(DispatcherConfig{
+			UserID: 1, Store: st,
+			Config:      func() *config.Config { return cfg },
+			Source:      func(context.Context) ([]Item, error) { return items, nil },
+			BaseURL:     func() string { return "https://mess.example.com" },
+			Now:         func() time.Time { return now },
+			BatchWindow: NoBatch,
+		})
+		d.Register(NewWhatsAppChannel(wa))
+		if err := d.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got := wa.messages()
+		if want := kinds[0] == "delivery"; (len(got) == 1) != want {
+			t.Fatalf("kinds %v: messages %+v", kinds, got)
+		}
+		if len(got) == 1 && !strings.Contains(got[0].text, "Check dinner payment") {
+			t.Fatalf("message = %q", got[0].text)
+		}
+	}
+}
