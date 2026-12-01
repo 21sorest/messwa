@@ -1162,8 +1162,10 @@ func (n *negotiation) accepts(buyer types.JID, agreed string) []string {
 
 // payment handles a WhatsApp Pay payment from a buyer who doesn't hold the
 // reservation. If nobody holds it and the amount is one the bot quoted
-// them (or the posted price), the buyer gets the meal. Otherwise the
-// payment is recorded for you to refund.
+// them (or the posted price), the buyer gets the meal. A payment whose
+// amount the linked device never got counts as the price they agreed, or
+// else the bot's last ask, when sale.assumeTruncated is on; the sale is
+// marked unverified. Otherwise the payment is recorded for you to refund.
 func (n *negotiation) payment(peer types.JID, e *events.Message) {
 	n.mu.Lock()
 	if n.sold || n.holder == peer {
@@ -1180,6 +1182,16 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 	if ss.agreed != "" {
 		amounts = append(amounts, ss.agreed)
 	}
+	// What an unreadable payment is assumed to be: the agreed price, else
+	// the bot's last ask, else the posted price. All are prices the bot
+	// offered them, so ClaimTaskSale accepts them.
+	assumed, agreed := ss.agreed, ss.agreed != ""
+	if assumed == "" && ss.hs.ask > 0 {
+		assumed = store.FormatPaise(int64(ss.hs.ask) * 100)
+	}
+	if assumed == "" {
+		assumed = store.FormatPaise(int64(n.h.max) * 100)
+	}
 	// ClaimTaskSale checks this task's floor and its previously valid
 	// quotes before accepting a payment, including prices from the pool.
 	floor := int64(n.ownMin) * 100
@@ -1191,11 +1203,24 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 		// meets is listed in needs_you; paying that offer gets the meal.
 		if offer := n.endedOffer(peer, floor); offer != "" {
 			amounts = append(amounts, offer)
+			// That offer is what they'd pay, not the bot's older ask.
+			if !agreed {
+				assumed = offer
+			}
 		}
 	}
 
 	amount, err := paymentMatch(e, amounts, since, n.t.EndsAt, time.Now())
 	ctx := context.WithoutCancel(n.ctx)
+	kind := ""
+	// errTruncatedPayment means every other check passed: an incoming DM
+	// in the window, not reported incomplete, and no amount that differs.
+	// Asking the phone again never helped (it resends the same copy), so
+	// this path doesn't.
+	if errors.Is(err, errTruncatedPayment) && n.s.assumeTruncated {
+		n.log.Warn("payment amount unreadable; assuming the price offered to them", "buyer", peer, "amount_assumed", assumed, "payment_id", e.Info.ID)
+		amount, kind, err = assumed, store.PaidUnreadable, nil
+	}
 	if err != nil {
 		note := "sent a payment that matches no price the bot quoted them; check the chat and refund it if it went through"
 		if errors.Is(err, errTruncatedPayment) {
@@ -1207,7 +1232,7 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 	}
 	d := n.s.reservation(peer, amount)
 	msgID := n.m.conn.GenerateMessageID()
-	paid := store.Payment{ID: e.Info.ID, At: e.Info.Timestamp, BuyerName: e.Info.PushName}
+	paid := store.Payment{ID: e.Info.ID, At: e.Info.Timestamp, BuyerName: e.Info.PushName, Kind: kind}
 	claim := func() (bool, error) { return n.m.st.ClaimTaskSale(ctx, n.t.ID, d, paid, msgID) }
 	var claimed bool
 	if n.s.claimGuard != nil {
@@ -1221,10 +1246,20 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 			reason = fmt.Sprintf("paid INR %s but could not honour the sale (%v); refund them", amount, err)
 		}
 		n.log.Warn("payment outside a turn not honoured", "buyer", peer, "amount", amount, "err", err)
-		if rerr := n.m.st.RefundSellTaskBuyer(ctx, n.t.ID, peer.String(), amount, reason); rerr != nil {
+		// The assumed amount is only a guess at what they sent, so the
+		// refund is recorded without one: check your UPI app for it.
+		refund, owed := amount, paise(amount)
+		if kind == store.PaidUnreadable {
+			refund, owed = store.RefundUnknown, 0
+			reason = "sent a WhatsApp Pay payment with no readable amount while the meal was reserved for someone else; check your UPI app and refund what they sent"
+			if err != nil {
+				reason = fmt.Sprintf("sent a WhatsApp Pay payment with no readable amount but the sale could not be honoured (%v); check your UPI app and refund what they sent", err)
+			}
+		}
+		if rerr := n.m.st.RefundSellTaskBuyer(ctx, n.t.ID, peer.String(), refund, reason); rerr != nil {
 			n.log.Error("could not record the payment to refund", "err", rerr)
 		}
-		n.m.event(ctx, store.SellEvent{TaskID: n.t.ID, Peer: peer.String(), Kind: store.EventParked, N: paise(amount), Text: reason})
+		n.m.event(ctx, store.SellEvent{TaskID: n.t.ID, Peer: peer.String(), Kind: store.EventParked, N: owed, Text: reason})
 		n.mu.Lock()
 		ss.state = sessionEnded
 		n.wakeLocked()
@@ -1234,7 +1269,7 @@ func (n *negotiation) payment(peer types.JID, e *events.Message) {
 	n.mu.Lock()
 	n.sold, n.directBuyer = true, peer
 	n.mu.Unlock()
-	n.log.Info("buyer paid before their turn; sending the QR", "buyer", peer, "amount", amount)
+	n.log.Info("buyer paid before their turn; sending the QR", "buyer", peer, "amount", amount, "paid_by", paidBy(kind))
 	n.m.event(ctx, store.SellEvent{TaskID: n.t.ID, Peer: peer.String(), Kind: store.EventPayment, N: paise(amount)})
 	n.cancel(errSoldDirect)
 	sendCtx, stop := context.WithTimeout(ctx, time.Minute)

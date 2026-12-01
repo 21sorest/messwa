@@ -23,6 +23,7 @@ const LIVE_PAY_SECS = 300;
 function liveReason(b) {
   const n = b.note || '';
   if (b.refund) return `Refund ${liveRup(b.refund)} due`;
+  if (b.refund_unknown) return 'Refund due, check UPI';
   if (/lowest/.test(n)) return 'Below your lowest';
   if (/couldn't read|could not read/.test(n)) return "Payment couldn't be read";
   if (/other than WhatsApp Pay/.test(n)) return 'Paid another way';
@@ -42,7 +43,7 @@ function liveBuyer(b, v) {
   const pin = b.agreed || b.asked || b.offer || 0;
   const out = (tone, word, rank, extra) => ({ tone, word, rank, price, pin, timer: null, ...extra });
   if (b.muted) return out('gone', 'Muted', 9);
-  if (b.refund || b.state === 'parked') return out('need', liveReason(b), 0);
+  if (b.refund || b.refund_unknown || b.state === 'parked') return out('need', liveReason(b), 0);
   // A buyer still in their pay window keeps the countdown, picture or not,
   // like look() in sale.js.
   if (b.state === 'offered') {

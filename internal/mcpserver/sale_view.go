@@ -96,12 +96,15 @@ type SaleBuyer struct {
 	PayUntil int64   `json:"pay_until,omitempty"`
 	// QuietUntil is when a haggling buyer times out if they stay quiet.
 	// See quietUntil.
-	QuietUntil int64       `json:"quiet_until,omitempty"`
-	BotMsgs    int         `json:"bot_msgs"`
-	Note       string      `json:"note,omitempty"`
-	Refund     float64     `json:"refund,omitempty"`
-	Muted      bool        `json:"muted,omitempty"` // the bot sends them nothing
-	Events     []SaleEvent `json:"events"`
+	QuietUntil int64   `json:"quiet_until,omitempty"`
+	BotMsgs    int     `json:"bot_msgs"`
+	Note       string  `json:"note,omitempty"`
+	Refund     float64 `json:"refund,omitempty"`
+	// RefundUnknown marks a refund owed for a payment whose amount
+	// WhatsApp didn't show; Refund is then 0.
+	RefundUnknown bool        `json:"refund_unknown,omitempty"`
+	Muted         bool        `json:"muted,omitempty"` // the bot sends them nothing
+	Events        []SaleEvent `json:"events"`
 }
 
 type SaleEvent struct {
@@ -220,7 +223,7 @@ func (s *Server) saleView(ctx context.Context, t store.SellTask, now time.Time) 
 		}
 		sb := SaleBuyer{Key: firstOf(p.Phone, b.Peer), Name: p.Name, Phone: p.Phone, Saved: p.Saved, State: b.State,
 			Joined: b.JoinedAt.Unix(), Offer: rupeesOf(b.LastOffer), Agreed: rupeesStr(b.Agreed), Asked: rupeesStr(b.Amount),
-			PayUntil: unix(b.PayUntil), BotMsgs: b.BotMsgs, Note: b.Note, Refund: rupeesStr(b.Refund), Muted: b.Muted, Events: []SaleEvent{}}
+			PayUntil: unix(b.PayUntil), BotMsgs: b.BotMsgs, Note: b.Note, Refund: rupeesStr(b.Refund), RefundUnknown: b.Refund == store.RefundUnknown, Muted: b.Muted, Events: []SaleEvent{}}
 		if b.BotMsgs > 0 {
 			sb.Ask = rupeesOf(b.Ask)
 		}

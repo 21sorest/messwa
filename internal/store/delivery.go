@@ -51,11 +51,14 @@ var deliveryColumns = []string{
 }
 
 // PaidByImage marks a delivery sent for an image the buyer sent, assumed
-// to show a payment. Nothing verified it. PaidOther marks a sale you
-// recorded by hand that was paid some other way, such as cash.
+// to show a payment. Nothing verified it. PaidUnreadable marks one sent
+// for a WhatsApp Pay message whose amount the linked device never got,
+// assumed to be the agreed price. PaidOther marks a sale you recorded by
+// hand that was paid some other way, such as cash.
 const (
-	PaidByImage = "image"
-	PaidOther   = "other"
+	PaidByImage    = "image"
+	PaidUnreadable = "unreadable"
+	PaidOther      = "other"
 )
 
 type Delivery struct {
@@ -219,7 +222,7 @@ type Payment struct {
 	ID        string
 	At        time.Time
 	BuyerName string // the buyer's WhatsApp push name; untrusted
-	// Kind is empty for a WhatsApp Pay payment, or PaidByImage.
+	// Kind is empty for a WhatsApp Pay payment, PaidByImage or PaidUnreadable.
 	Kind string
 }
 
