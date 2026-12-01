@@ -59,9 +59,10 @@ type Sell struct {
 	// MaxReposts caps fresh copies per group for one offer.
 	MaxReposts int `toml:"max_reposts"`
 	// AcceptPaymentImages counts an image from the buyer whose payment
-	// turn it is as their payment, once they have the payment prompt. Off
-	// by default: a screenshot proves nothing, and a QR can't be taken
-	// back once sent.
+	// turn it is as their payment, once they have the payment prompt. On
+	// by default, and the settings page has no switch for it: most buyers
+	// pay by UPI and send a screenshot. The screenshot checks (PayeeName,
+	// AcceptUnreadablePayments) decide how far a screenshot is trusted.
 	AcceptPaymentImages bool `toml:"accept_payment_images"`
 	// UPI is the UPI ID (name@bank) buyers pay when AcceptPaymentImages is
 	// on. The pay message then comes with a UPI QR that has the price
@@ -73,10 +74,17 @@ type Sell struct {
 	// even when it shows another of your UPI IDs or none. Empty skips the
 	// payee check, so only the amount is checked.
 	PayeeName string `toml:"payee_name"`
-	// AcceptUnreadablePayments counts a WhatsApp Pay message whose amount
-	// stays unreadable after recovery as a payment of the agreed price.
-	// On by default, though the bot can't tell what, if anything, was paid.
+	// AcceptUnreadablePayments counts a payment screenshot the bot
+	// couldn't read (the reader failed or timed out) as a payment of the
+	// agreed price. It is the "Trust everything" stop of the settings
+	// page's screenshot checks slider. Off by default ("Check screenshots").
+	// Autopilot ignores it.
 	AcceptUnreadablePayments bool `toml:"accept_unreadable_payments"`
+	// AcceptTruncatedPayments counts a WhatsApp Pay message whose amount
+	// stays unreadable after recovery as a payment of the agreed price.
+	// Linked devices sometimes get such a shortened copy of a real
+	// payment. On by default, autopilot included.
+	AcceptTruncatedPayments bool `toml:"accept_truncated_payments"`
 	// SmartHaggle has a negotiating sell task hold out for the meal's
 	// usual price (the market's median ask) and come down to min_price
 	// only near the meal's end or while few buyers are interested. Off by

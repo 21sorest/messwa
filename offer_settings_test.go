@@ -123,27 +123,30 @@ func TestResolveSellSettings(t *testing.T) {
 	if err != nil || s.AcceptPlainDMs {
 		t.Fatalf("-accept-plain-dms=false over the setting = %+v, %v", s, err)
 	}
-	if s.AcceptPaymentImages {
-		t.Fatal("payment images accepted by default")
+	if !s.AcceptPaymentImages {
+		t.Fatal("payment images refused by default")
 	}
-	images := func(c *config.Config) { c.Sell.AcceptPaymentImages = true }
-	if s, err = resolveSellSettings(testSellConfig(t, images), sellFlags{}); err != nil || !s.AcceptPaymentImages {
-		t.Fatalf("accept_payment_images = %+v, %v", s, err)
+	noImages := func(c *config.Config) { c.Sell.AcceptPaymentImages = false }
+	if s, err = resolveSellSettings(testSellConfig(t, noImages), sellFlags{}); err != nil || s.AcceptPaymentImages {
+		t.Fatalf("accept_payment_images = false: %+v, %v", s, err)
 	}
-	if s, err = resolveSellSettings(testSellConfig(t, images), parseSellFlags(t, "-accept-payment-images=false")); err != nil || s.AcceptPaymentImages {
+	if s, err = resolveSellSettings(testSellConfig(t, nil), parseSellFlags(t, "-accept-payment-images=false")); err != nil || s.AcceptPaymentImages {
 		t.Fatalf("-accept-payment-images=false over the setting = %+v, %v", s, err)
 	}
-	if s, err = resolveSellSettings(testSellConfig(t, nil), parseSellFlags(t, "-accept-payment-images")); err != nil || !s.AcceptPaymentImages {
+	if s, err = resolveSellSettings(testSellConfig(t, noImages), parseSellFlags(t, "-accept-payment-images")); err != nil || !s.AcceptPaymentImages {
 		t.Fatalf("-accept-payment-images = %+v, %v", s, err)
 	}
-	if s, err = resolveSellSettings(testSellConfig(t, nil), sellFlags{}); err != nil || !s.AcceptUnreadablePayments {
-		t.Fatalf("unreadable payments refused by default: %+v, %v", s, err)
+	if s, err = resolveSellSettings(testSellConfig(t, nil), sellFlags{}); err != nil || s.AcceptUnreadablePayments || !s.AcceptTruncatedPayments {
+		t.Fatalf("unreadable or truncated payment defaults: %+v, %v", s, err)
 	}
-	if s, err = resolveSellSettings(testSellConfig(t, nil), parseSellFlags(t, "-assume-unreadable-payment=false")); err != nil || s.AcceptUnreadablePayments {
+	// -assume-unreadable-payment is about WhatsApp Pay, so it sets the
+	// truncated switch and leaves the screenshot one alone.
+	unreadable := func(c *config.Config) { c.Sell.AcceptUnreadablePayments = true }
+	if s, err = resolveSellSettings(testSellConfig(t, unreadable), parseSellFlags(t, "-assume-unreadable-payment=false")); err != nil || s.AcceptTruncatedPayments || !s.AcceptUnreadablePayments {
 		t.Fatalf("-assume-unreadable-payment=false over the setting = %+v, %v", s, err)
 	}
-	refuse := func(c *config.Config) { c.Sell.AcceptUnreadablePayments = false }
-	if s, err = resolveSellSettings(testSellConfig(t, refuse), parseSellFlags(t, "-assume-unreadable-payment")); err != nil || !s.AcceptUnreadablePayments {
+	refuse := func(c *config.Config) { c.Sell.AcceptTruncatedPayments = false }
+	if s, err = resolveSellSettings(testSellConfig(t, refuse), parseSellFlags(t, "-assume-unreadable-payment")); err != nil || !s.AcceptTruncatedPayments || s.AcceptUnreadablePayments {
 		t.Fatalf("-assume-unreadable-payment = %+v, %v", s, err)
 	}
 	s, err = resolveSellSettings(testSellConfig(t, nil), parseSellFlags(t, "-group", "Mess A"))

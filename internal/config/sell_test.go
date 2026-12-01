@@ -40,26 +40,47 @@ func TestAcceptPlainDMsSetting(t *testing.T) {
 }
 
 func TestAcceptPaymentImagesSetting(t *testing.T) {
-	if Default().Sell.AcceptPaymentImages {
-		t.Fatal("payment images are accepted by default")
+	if !Default().Sell.AcceptPaymentImages {
+		t.Fatal("payment images are refused by default")
 	}
 	p := filepath.Join(t.TempDir(), "c.toml")
-	os.WriteFile(p, []byte("[sell]\naccept_payment_images = true\n"), 0o600)
+	os.WriteFile(p, []byte("[sell]\naccept_payment_images = false\n"), 0o600)
 	c, err := Load(p)
-	if err != nil || !c.Sell.AcceptPaymentImages {
-		t.Fatalf("accept_payment_images = true loaded as %v, %v", c.Sell.AcceptPaymentImages, err)
+	if err != nil || c.Sell.AcceptPaymentImages {
+		t.Fatalf("accept_payment_images = false loaded as %v, %v", c.Sell.AcceptPaymentImages, err)
+	}
+	// The settings page no longer has the switch: an old saved value is
+	// ignored rather than refused, so config.toml's false stays false.
+	got, err := c.WithSettings(Settings{"sell.accept_payment_images": []byte("true")})
+	if err != nil {
+		t.Fatalf("old saved accept_payment_images refused: %v", err)
+	}
+	if got.Sell.AcceptPaymentImages {
+		t.Fatal("retired saved accept_payment_images overrode config.toml")
+	}
+}
+
+func TestAcceptTruncatedPaymentsSetting(t *testing.T) {
+	if !Default().Sell.AcceptTruncatedPayments {
+		t.Fatal("truncated WhatsApp Pay payments are refused by default")
+	}
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte("[sell]\naccept_truncated_payments = false\n"), 0o600)
+	c, err := Load(p)
+	if err != nil || c.Sell.AcceptTruncatedPayments {
+		t.Fatalf("accept_truncated_payments = false loaded as %v, %v", c.Sell.AcceptTruncatedPayments, err)
 	}
 }
 
 func TestAcceptUnreadablePaymentsSetting(t *testing.T) {
-	if !Default().Sell.AcceptUnreadablePayments {
-		t.Fatal("unreadable payments are refused by default")
+	if Default().Sell.AcceptUnreadablePayments {
+		t.Fatal("unreadable screenshots are accepted by default")
 	}
 	p := filepath.Join(t.TempDir(), "c.toml")
-	os.WriteFile(p, []byte("[sell]\naccept_unreadable_payments = false\n"), 0o600)
+	os.WriteFile(p, []byte("[sell]\naccept_unreadable_payments = true\n"), 0o600)
 	c, err := Load(p)
-	if err != nil || c.Sell.AcceptUnreadablePayments {
-		t.Fatalf("accept_unreadable_payments = false loaded as %v, %v", c.Sell.AcceptUnreadablePayments, err)
+	if err != nil || !c.Sell.AcceptUnreadablePayments {
+		t.Fatalf("accept_unreadable_payments = true loaded as %v, %v", c.Sell.AcceptUnreadablePayments, err)
 	}
 }
 

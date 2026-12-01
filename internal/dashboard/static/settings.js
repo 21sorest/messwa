@@ -304,13 +304,19 @@ function spark(smart) {
 
 // ---------- payment ----------
 
-radio($('paidOpts'), [[true, 'UPI', 'A screenshot of the payment counts'], [false, 'WhatsApp Pay', 'Only a WhatsApp payment notice counts']],
-  () => !!draft['sell.accept_payment_images'], (v) => set('sell.accept_payment_images', v));
+// WhatsApp Pay and UPI screenshots both count unless config.toml turns
+// accept_payment_images off; the picker holds your UPI ID and how far a
+// screenshot is trusted.
+const imagesOn = () => D.accepts_payment_images !== false;
 paint(() => {
-  const upiOn = !!draft['sell.accept_payment_images'];
-  fillBlank('bPaid', upiOn ? 'UPI' : 'WhatsApp Pay', ['sell.accept_payment_images', 'sell.upi']);
-  $('bPaid').classList.toggle('warn', upiOn && !draft['sell.upi']);
-  $('upiRow').hidden = !upiOn;
+  const on = imagesOn();
+  fillBlank('bPaid', on ? 'WhatsApp Pay or UPI' : 'WhatsApp Pay', on ? ['sell.upi'] : []);
+  $('bPaid').classList.toggle('warn', on && !draft['sell.upi']);
+  $('bTrust').hidden = !on;
+  $('paidHead').textContent = on ? 'Your UPI ID' : 'Payment';
+  $('payOffNote').hidden = on;
+  $('upiRow').hidden = !on;
+  $('trust').hidden = !on;
 });
 
 // Your UPI ID: typed, or read from a picture of your UPI QR. The server
@@ -348,11 +354,9 @@ function paintUPIQR() {
   };
   img.src = `api/upi-qr-preview?upi=${encodeURIComponent(id)}&amount=50`;
 }
-// The QR is drawn only while UPI is picked, so WhatsApp Pay users don't
-// fetch it.
 const queueUPIQR = () => {
   clearTimeout(upiQRTimer);
-  if (draft['sell.accept_payment_images']) upiQRTimer = setTimeout(paintUPIQR, 250);
+  if (imagesOn()) upiQRTimer = setTimeout(paintUPIQR, 250);
 };
 upi.addEventListener('input', queueUPIQR);
 paint(queueUPIQR);
@@ -380,21 +384,27 @@ $('upiFile').addEventListener('change', async () => {
   }
 });
 
-// The trust slider: three stops over accept_unreadable_payments and
+// The screenshot trust slider: three stops over accept_unreadable_payments and
 // payee_name (see trustStop). A saved mix that is no stop shows stop 0,
 // with a note, and stays as it is until the slider moves.
 let lastName = '';
-function shield(clipId) {
-  const svg = svgNode('svg', { viewBox: '0 0 40 46' });
-  const d = 'M20 2 37 8v13c0 11-7.5 19.5-17 23C10.5 40.5 3 32 3 21V8Z';
-  const clip = svgNode('clipPath', { id: clipId });
-  clip.append(svgNode('path', { d }));
-  const fill = svgNode('rect', { x: 0, y: 0, width: 40, height: 46, class: 'sh-fill', 'clip-path': `url(#${clipId})` });
-  svg.append(clip, fill, svgNode('path', { d, class: 'sh-edge' }), svgNode('path', { d: 'M13 23l5 5 9-10', class: 'sh-tick' }));
+function shield() {
+  const svg = svgNode('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+  const body = svgNode('path', {
+    d: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z',
+    class: 'sh-body',
+  });
+  const warn = svgNode('g', { class: 'sh-warn' });
+  warn.append(
+    svgNode('path', { d: 'M12 8.2v4.3', class: 'sh-mark' }),
+    svgNode('circle', { cx: 12, cy: 15.8, r: 1, class: 'sh-dot' }),
+  );
+  const tick = svgNode('path', { d: 'M9 12.2 11.1 14.3 15.4 9.8', class: 'sh-tick' });
+  svg.append(body, warn, tick);
   return svg;
 }
-$('shield').append(shield('shieldClip'));
-$('bTrust').append(shield('shieldClip2'));
+$('shield').append(shield());
+$('bTrust').append(shield());
 for (const [i, t] of TRUST_STOPS.entries()) {
   const b = el('button', '', t);
   b.type = 'button';
@@ -411,7 +421,7 @@ onReset = (afterSave) => {
   if (!afterSave) wantName = false;
   lastName = D.values['sell.payee_name'] || lastName;
 };
-const needsName = () => wantName && !(draft['sell.payee_name'] || '').trim();
+const needsName = () => imagesOn() && wantName && !(draft['sell.payee_name'] || '').trim();
 pending = needsName;
 // focusName moves to the name box. Only a tap on a stop's label does
 // that: arrows and drags on the slider keep focus where it is.
@@ -439,16 +449,16 @@ paint(() => {
   $('payee').hidden = shown !== 2;
   if (document.activeElement !== $('payee')) $('payee').value = draft['sell.payee_name'] || '';
   for (const s2 of document.querySelectorAll('.shield, .shield-b')) s2.dataset.level = String(shown);
-  $('bTrust').setAttribute('aria-label', `Payment checks: ${s === null ? 'custom' : TRUST_STOPS[shown]}`);
+  $('bTrust').setAttribute('aria-label', `Screenshot checks: ${s === null ? 'custom' : TRUST_STOPS[shown]}`);
   $('bTrust').classList.toggle('dirty', ['sell.accept_unreadable_payments', 'sell.payee_name'].some((k) => !same(draft[k], D.values[k])));
   $('bTrust').classList.toggle('warn', needsName());
-  const shots = !!draft['sell.accept_payment_images'];
   let note = '';
-  if (shots && !D.reads_screenshots) note = "This server can't read screenshots yet, so any image counts.";
-  else if (s === null) note = 'Blank WhatsApp Pay notices count, and screenshots must show your name.';
-  else if (needsName()) note = 'Type the name your UPI app shows for you.';
-  else if (!shots && shown === 2) note = 'The name check is for UPI screenshots.';
-  else if (shown === 0) note = 'Check your UPI app after each sale.';
+  if (needsName()) note = 'Type the name your UPI app shows for you.';
+  else if (!D.reads_screenshots) note = "This server can't read screenshots yet, so any image counts.";
+  else if (s === null) note = "Screenshots the bot can't read count, and readable ones must show your name.";
+  else if (shown === 0) note = "A screenshot the bot can't read counts. Check your UPI app after each sale.";
+  else if (shown === 1) note = 'The bot reads each screenshot. It has to show a finished payment for the price.';
+  else if (shown === 2) note = 'The bot reads each screenshot. It has to show a finished payment for the price, and your banking name or UPI ID.';
   $('trustNote').textContent = note;
 });
 

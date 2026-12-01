@@ -189,6 +189,7 @@ func TestSettingsReadsScreenshots(t *testing.T) {
 	for _, reads := range []bool{false, true} {
 		st := newTestStore(t)
 		cfg := config.Default()
+		cfg.Sell.AcceptPaymentImages = reads
 		cfg.ApplySaved(nil)
 		accounts.CheapHashing()
 		acc, err := accounts.New(st, testSecret)
@@ -207,6 +208,10 @@ func TestSettingsReadsScreenshots(t *testing.T) {
 		v, ok := raw["reads_screenshots"]
 		if !ok || v != reads {
 			t.Fatalf("reads=%v: reads_screenshots = %v (present=%v)", reads, v, ok)
+		}
+		img, ok := raw["accepts_payment_images"]
+		if !ok || img != reads {
+			t.Fatalf("reads=%v: accepts_payment_images = %v (present=%v)", reads, img, ok)
 		}
 	}
 }

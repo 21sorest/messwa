@@ -161,12 +161,12 @@ type sale struct {
 	testImage bool
 
 	diagnostics bool
-	// assumeUnreadable counts a payment screenshot the reader can't read
-	// as the agreed price. See [sell] accept_unreadable_payments.
+	// assumeUnreadable counts a screenshot the reader couldn't read as
+	// the agreed price ([sell] accept_unreadable_payments).
 	assumeUnreadable bool
-	// assumeTruncated counts a WhatsApp Pay message whose amount stays
+	// assumeTruncated counts a WhatsApp Pay payment whose amount stays
 	// unreadable after recovery as the agreed price: on with [sell]
-	// accept_unreadable_payments, and always on autopilot. The sale is
+	// accept_truncated_payments, and always on autopilot. The sale is
 	// marked store.PaidUnreadable so Home asks you to check your UPI app.
 	assumeTruncated bool
 	// acceptImages counts an image from the buyer whose turn it is as
@@ -789,7 +789,7 @@ func (s *sale) takeTurn(ctx context.Context, buyer types.JID, d store.Delivery, 
 						finish(e, true, "", false)
 						return
 					}
-					s.log.Warn("payment amount unreadable after recovery; not sending the meal image. Check the buyer's chat, or turn on [sell] accept_unreadable_payments",
+					s.log.Warn("payment amount unreadable after recovery; not sending the meal image. Check the buyer's chat, or turn on [sell] accept_truncated_payments",
 						"date", d.Date, "meal", d.Meal, "payment_id", e.Info.ID)
 				}()
 			}

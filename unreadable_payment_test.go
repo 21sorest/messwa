@@ -25,15 +25,17 @@ func blankPayment(buyer types.JID, id string) *events.Message {
 }
 
 // TestUnreadablePaymentSetting is the 17 Nov case: the buyer pays with
-// WhatsApp Pay and the linked device gets a payment with no amount. Off,
-// the QR stays put after recovery; on, the QR goes out at the agreed price
-// once recovery gives up.
+// WhatsApp Pay and the linked device gets a payment with no amount. With
+// [sell] accept_truncated_payments off, the QR stays put after recovery;
+// on, the QR goes out at the agreed price once recovery gives up. The
+// screenshot switch (accept_unreadable_payments) plays no part.
 func TestUnreadablePaymentSetting(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		path := filepath.Join(t.TempDir(), "data.db")
 		synctest.Test(t, func(t *testing.T) {
 			f := newSellFixture(t, path)
-			f.cfg.Sell.AcceptUnreadablePayments = on
+			f.cfg.Sell.AcceptTruncatedPayments = on
+			f.cfg.Sell.AcceptUnreadablePayments = !on
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			m := f.manager(ctx)
@@ -72,13 +74,14 @@ func TestUnreadablePaymentSetting(t *testing.T) {
 }
 
 // On autopilot nobody is there to check, so a WhatsApp Pay message with no
-// amount gets the QR once recovery gives up, even with the setting off.
+// amount gets the QR once recovery gives up, even with
+// accept_truncated_payments off.
 // The sale is marked unverified. Unreadable screenshots still don't count.
 func TestAutopilotUnreadablePaymentInTurn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	synctest.Test(t, func(t *testing.T) {
 		f := newSellFixture(t, path)
-		f.cfg.Sell.AcceptUnreadablePayments = false
+		f.cfg.Sell.AcceptTruncatedPayments = false
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		m := f.manager(ctx)
@@ -122,7 +125,7 @@ func TestUnreadablePaymentBeforeTurn(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "data.db")
 		synctest.Test(t, func(t *testing.T) {
 			f := newSellFixture(t, path)
-			f.cfg.Sell.AcceptUnreadablePayments = c.setting
+			f.cfg.Sell.AcceptTruncatedPayments = c.setting
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			m := f.negotiatingManager(ctx, 50)
@@ -207,7 +210,7 @@ func TestUnreadablePaymentAssumesEndedOffer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	synctest.Test(t, func(t *testing.T) {
 		f := newSellFixture(t, path)
-		f.cfg.Sell.AcceptUnreadablePayments = true
+		f.cfg.Sell.AcceptTruncatedPayments = true
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		m := f.negotiatingManager(ctx, 50)

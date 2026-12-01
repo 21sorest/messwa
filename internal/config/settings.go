@@ -141,7 +141,6 @@ var settings = []setting{
 	intSetting("sell.max_reposts", 0, func(c *Config) *int { return &c.Sell.MaxReposts }),
 	secondsSetting("sell.negotiation_silence", MinNegotiationSilence, false, func(c *Config) *duration { return &c.Sell.NegotiationSilence }),
 	boolSetting("sell.smart_haggle", func(c *Config) *bool { return &c.Sell.SmartHaggle }),
-	boolSetting("sell.accept_payment_images", func(c *Config) *bool { return &c.Sell.AcceptPaymentImages }),
 	{key: "sell.upi",
 		get: func(c *Config) any { return c.Sell.UPI },
 		set: func(c *Config, v json.RawMessage) error {
@@ -165,6 +164,7 @@ var settings = []setting{
 			return err
 		}},
 	boolSetting("sell.accept_unreadable_payments", func(c *Config) *bool { return &c.Sell.AcceptUnreadablePayments }),
+	boolSetting("sell.accept_truncated_payments", func(c *Config) *bool { return &c.Sell.AcceptTruncatedPayments }),
 	boolSetting("sell.own_wording", func(c *Config) *bool { return &c.Sell.OwnWording }),
 	{key: "sell.messages",
 		get: func(c *Config) any {
@@ -316,7 +316,9 @@ func SameValue(key string, a, b *Config) bool {
 
 // retired are settings messwa no longer has. A saved value for one is
 // ignored, so an older save doesn't stop messwa starting or saving.
-var retired = map[string]bool{"sell.repost_after": true, "meals.times": true}
+// sell.accept_payment_images went when screenshots started counting for
+// everyone; config.toml can still turn it off.
+var retired = map[string]bool{"sell.repost_after": true, "meals.times": true, "sell.accept_payment_images": true}
 
 // WithSettings returns a copy of c with saved applied, checked like
 // config.toml. c itself is left alone.

@@ -556,7 +556,7 @@ func TestUnreadableEggRefusedByClaimGuardRefundsUnknown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")
 	synctest.Test(t, func(t *testing.T) {
 		f := newSellFixture(t, path)
-		f.cfg.Sell.AcceptUnreadablePayments = true
+		f.cfg.Sell.AcceptTruncatedPayments = true
 		ep := &fakeExtraPortal{
 			fakeMealPortal: fakeMealPortal{mess: "kadamba-nonveg"},
 			extras: []portal.ExtraRegistration{
