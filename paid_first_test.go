@@ -10,6 +10,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+
 	"messwa/internal/payshot"
 	"messwa/internal/portal"
 	"messwa/internal/store"
@@ -420,6 +425,49 @@ func TestPaidAfterQuoteInPoolKeepsTheScreenshot(t *testing.T) {
 		}
 		if task := f.task(second); task.State != store.TaskSold {
 			t.Fatalf("second task is %s (%s)", task.State, task.Detail)
+		}
+	})
+}
+
+// A screenshot taken before the ask that WhatsApp delivers only after the
+// claimant's turn ran out still counts: the late turn listens from the
+// quote, like the first one did.
+func TestPaidAfterQuoteLateDeliveredScreenshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f, _ := screenshotFixture(t, map[string]payshot.Receipt{
+			"a30": paidShot(30, "Shourya Dixit", "333"),
+		}, nil)
+		m := f.negotiatingManager(ctx, 30)
+		id, err := m.Start(ctx, 0, f.date, "lunch", 15, 30, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "interested"))
+		settle()
+		taken := time.Now()
+		time.Sleep(time.Second)
+		f.conn.emit(dm(buyerA, "transferred"))
+		settle()
+		time.Sleep(payTurn + payGrace + time.Second)
+		settle()
+		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerTimedOut {
+			t.Fatalf("A = %+v, want timed out", a)
+		}
+		f.conn.mu.Lock()
+		f.conn.media["a30"] = []byte("a30")
+		f.conn.mu.Unlock()
+		f.conn.emit(&events.Message{
+			Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: buyerA}, ID: "a30", Timestamp: taken},
+			Message: &waE2E.Message{ImageMessage: &waE2E.ImageMessage{Mimetype: proto.String("image/jpeg"),
+				DirectPath: proto.String("a30"), FileSHA256: []byte("a30")}},
+		})
+		synctest.Wait()
+		settle()
+		if got := lastText(f, buyerA); got != "[QR]" {
+			t.Fatalf("A got %q, want the meal QR", texts(sentTo(f.conn.messages(), buyerA)))
 		}
 	})
 }

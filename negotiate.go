@@ -2401,6 +2401,11 @@ func (j negotiatedJournal) prompting(ctx context.Context, buyer types.JID, amoun
 			// WhatsApp timestamps have second precision.
 			ss.prompted = time.Now().Truncate(time.Second)
 			claimant = !ss.claimedAt.IsZero() && j.n.s.acceptImages
+			if claimant {
+				// Their window opened at the quote (see paidFirst), so a
+				// late payment turn listens from there too.
+				ss.prompted = claimWindow(ss)
+			}
 		}
 		j.n.mu.Unlock()
 		if claimant {
@@ -2483,13 +2488,7 @@ func (j negotiatedJournal) paidFirst(buyer types.JID) (since time.Time, ask repl
 		n.mu.Unlock()
 		return time.Time{}, nil, nil, false
 	}
-	since = ss.started
-	if ss.revived.After(since) {
-		since = ss.revived
-	}
-	if since.IsZero() {
-		since = ss.claimedAt
-	}
+	since = claimWindow(ss)
 	imaged := ss.imaged
 	n.mu.Unlock()
 	if !imaged {
@@ -2502,7 +2501,20 @@ func (j negotiatedJournal) paidFirst(buyer types.JID) (since time.Time, ask repl
 		ss.lateShots = nil
 		return shots
 	}
-	return since.Truncate(time.Second), ask, replay, true
+	return since, ask, replay, true
+}
+
+// claimWindow is when a claimant's payment window opens: the bot's first
+// message to them, or their revival if later. n.mu must be held.
+func claimWindow(ss *session) time.Time {
+	since := ss.started
+	if ss.revived.After(since) {
+		since = ss.revived
+	}
+	if since.IsZero() {
+		since = ss.claimedAt
+	}
+	return since.Truncate(time.Second)
 }
 
 func (j negotiatedJournal) latePaidRefund(ctx context.Context, buyer types.JID) {
