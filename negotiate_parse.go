@@ -296,8 +296,11 @@ var (
 	// timeAgo is a number that is a time, not an amount: the "2 min" in
 	// "transferred 2 min ago". durationUnitRe has already taken out the
 	// longer units ("5 mins", "1 hr").
-	timeAgo   = regexp.MustCompile(`\b\d+\s*(?:s|m|min|h)\b`)
-	passWords = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
+	timeAgo = regexp.MustCompile(`\b\d+\s*(?:s|m|min|h)\b`)
+	// paidDecimal is an amount with paise on a paid message, which
+	// digitNumbers skips: "paid 20.00".
+	paidDecimal = regexp.MustCompile(`\b(\d{1,3})\.(\d{1,2})\b`)
+	passWords   = newVocab("nvm", "nevermind", "never mind", "not needed", "not interested", "no thanks", "no thank you", "no thanx", "no thnx",
 		"no sorry", "leave it", "lite", "chodo", "chhodo", "rehne do", "rehne de", "rehnedo", "rehen do", "i'll pass", "ill pass", "pass",
 		"cancel", "not required", "dont want", "don't want", "do not want", "donot want", "no need", "skip",
 		"not req", "not reqd", "no req", "nt req", "not reqired",
@@ -597,7 +600,8 @@ func parseKind(text string) intent {
 
 	droppedNumbers := false
 	if notOfferContext.in(m) {
-		if len(numbers) > 0 && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaid(m) {
+		decimals := paidDecimal.FindAllStringSubmatch(numRaw, -1)
+		if (len(numbers) > 0 || len(decimals) > 0) && (paidWords.in(m) || strings.Contains(m.joined, " sending ")) && !notPaid(m) {
 			// "sent 20": the amount, so a paid message naming another
 			// price than the quote doesn't agree the quote. In "sent 20
 			// 2 min ago" the 2 is a time.
@@ -609,11 +613,18 @@ func parseKind(text string) intent {
 				}
 			}
 			amounts := append(digitNumbers(rest), wordNumbers(restWords)...)
+			unclear := false
+			for _, d := range decimals {
+				// "20.00" is ₹20; "20.50" isn't a price the bot quotes.
+				n, _ := strconv.Atoi(d[1])
+				amounts = append(amounts, n)
+				unclear = unclear || strings.Trim(d[2], "0") != ""
+			}
 			if len(amounts) == 0 {
 				return intent{kind: intentPaid}
 			}
 			n, ok := pickNumber(amounts, rest, m)
-			return intent{kind: intentPaid, offer: n, paidUnclear: !ok}
+			return intent{kind: intentPaid, offer: n, paidUnclear: !ok || unclear}
 		}
 		droppedNumbers = len(numbers) > 0
 		numbers = nil

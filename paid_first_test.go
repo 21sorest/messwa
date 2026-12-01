@@ -32,14 +32,16 @@ func TestHagglePaidAfterQuoteAgrees(t *testing.T) {
 	// A paid message naming another amount, in the message or the burst,
 	// isn't a yes to the quote.
 	for _, burst := range [][]string{{"sent 20"}, {"I paid 20"}, {"20", "transferred"}, {"paid 20", "transferred"}, {"sent 20 and 15"},
-		{"sent 20 2 min ago"}, {"paid 20 5 mins ago"}} {
+		{"sent 20 2 min ago"}, {"paid 20 5 mins ago"}, {"paid 20.00"}, {"paid ₹20.00"}, {"sent 30.50"}} {
 		s = h.decide(quoted, combineIntents(burst), end.Add(-4*time.Hour), false)
 		if s.agree != 0 || !s.paidClaim {
 			t.Errorf("%q after a ₹30 quote: %+v, want only the claim", burst, s)
 		}
 	}
-	if s = h.decide(quoted, combineIntents([]string{"sent 30"}), end.Add(-4*time.Hour), false); s.agree != 30 || !s.paidClaim {
-		t.Errorf("sent 30 after a ₹30 quote: %+v, want agreed with the claim", s)
+	for _, text := range []string{"sent 30", "paid 30.00", "paid rs 30"} {
+		if s = h.decide(quoted, combineIntents([]string{text}), end.Add(-4*time.Hour), false); s.agree != 30 || !s.paidClaim {
+			t.Errorf("%q after a ₹30 quote: %+v, want agreed with the claim", text, s)
+		}
 	}
 	// Not paid yet isn't paid.
 	for _, text := range []string{"not sent yet", "haven't sent the money", "will send 30", "haven't transferred yet", "not sending 30", "not sent yet ✅",
