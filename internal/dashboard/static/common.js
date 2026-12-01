@@ -653,13 +653,14 @@ function me() {
 
 // send makes a JSON request that changes something, with the CSRF token.
 // It resolves to the parsed body ({} when empty) or throws Error(message).
-async function send(method, path, body) {
+async function send(method, path, body, opts) {
   const m = await me();
   const r = await fetch(path, {
     method,
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': m.csrf },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: opts && opts.signal,
   });
   if (r.status === 401) { toLogin(); throw new Error('signed out'); }
   const text = await r.text();

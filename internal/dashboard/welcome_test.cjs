@@ -6,8 +6,8 @@ const vm = require('node:vm');
 
 // welcome-plan.js is a browser script, so it runs in a bare context here.
 const ctx = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/welcome-plan.js'), 'utf8') + '\nthis.chatPlan = chatPlan; this.chatProgress = chatProgress; this.postingOrder = postingOrder;', ctx);
-const { chatPlan, chatProgress, postingOrder } = ctx;
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/welcome-plan.js'), 'utf8') + '\nthis.chatPlan = chatPlan; this.chatProgress = chatProgress; this.postingOrder = postingOrder; this.shouldAutoRefreshCode = shouldAutoRefreshCode;', ctx);
+const { chatPlan, chatProgress, postingOrder, shouldAutoRefreshCode } = ctx;
 
 const group = (jid, name, joined, order = 0) => ({ jid, name, joined, picked: order > 0, order });
 const sell = (more = {}) => ({
@@ -65,13 +65,39 @@ test('the WhatsApp step asks for a number first, with a QR on request', () => {
   assert.deepEqual(asks(p), ['phone']);
 });
 
-test('a code that ran out says so, but not while a new one loads', () => {
+test('a code that ran out offers a new one, and shows progress while loading', () => {
   const base = { keySet: true, phone: '+91 90000 00000', codeSeen: true, wa: { linked: false, pairing: true, code: '' } };
-  assert.equal(chatPlan(state(base)).items.at(-1).key, 'wa-code-gone');
-  assert.equal(chatPlan(state({ ...base, codeLoading: true })).items.at(-1).key, 'wa-phone-a');
-  assert.equal(chatPlan(state({ ...base, errors: { code: 'bad number' } })).items.at(-1).key, 'code-err');
+  let p = chatPlan(state(base));
+  assert.equal(p.items.at(-1).key, 'wa-code-gone');
+  assert.deepEqual(asks(p), ['phone', 'new-code', 'qr']);
+
+  // Without a saved number, it falls back to asking for the number again.
+  p = chatPlan(state({ ...base, phone: '' }));
+  assert.equal(p.items.at(-1).key, 'wa-code-gone');
+  assert.deepEqual(asks(p), ['phone', 'qr']);
+
+  // Auto-refreshing an expired code says so with typing dots, and hides the retry chip.
+  p = chatPlan(state({ ...base, codeLoading: true, codeRefreshing: true }));
+  assert.equal(p.items.at(-1).key, 'wa-code-wait');
+  assert.equal(p.items.at(-1).typing, true);
+  assert.match(p.items.at(-1).text, /Getting a new one/);
+  assert.deepEqual(asks(p), ['phone', 'qr']);
+
+  // Manual code request (first time or re-sending same number) shows bare typing dots.
+  p = chatPlan(state({ ...base, codeLoading: true, codeRefreshing: false }));
+  assert.equal(p.items.at(-1).key, 'wa-code-wait');
+  assert.equal(p.items.at(-1).text, '');
+  assert.equal(p.items.at(-1).typing, true);
+
+  // A refresh failure keeps the New code chip for a known number.
+  p = chatPlan(state({ ...base, errors: { code: 'try again' } }));
+  assert.equal(p.items.at(-1).key, 'code-err');
+  assert.deepEqual(asks(p), ['phone', 'new-code', 'qr']);
+
   // A rejected number, then QR and back, never had a code to run out.
-  assert.equal(chatPlan(state({ ...base, codeSeen: false })).items.at(-1).key, 'wa-phone-a');
+  p = chatPlan(state({ ...base, codeSeen: false }));
+  assert.equal(p.items.at(-1).key, 'wa-phone-a');
+  assert.deepEqual(asks(p), ['phone', 'qr']);
 });
 
 test('before WhatsApp answers, the bot is typing', () => {
@@ -127,6 +153,7 @@ test('a returning user lands on the next question with earlier answers shown', (
   assert.equal(p.items.find((x) => x.key === 'groups-a').text, 'Mess Buy Sell, Mess 2.0');
   assert.equal(p.items.find((x) => x.key === 'buyers-a').text, 'Not my contacts');
   assert.equal(p.items.find((x) => x.key === 'demo').demo, 'asha@okaxis');
+  assert.ok(!keys(p).includes('upi-warn'));
   assert.deepEqual(asks(p), ['ask']);
   assert.equal(p.ask.chips[0].disabled, false);
 });
@@ -212,4 +239,22 @@ test('the admins can\'t be asked while a group pick is saving', () => {
   const p = chatPlan(state({ keySet: true, wa: { linked: true }, sell: sell({ pending: true }), upi: 'a@ok' }));
   assert.equal(p.step, 'ask');
   assert.equal(p.ask.chips[0].disabled, true);
+});
+
+test('auto-refresh runs only for an expired code on a visible WhatsApp step under the cap', () => {
+  const ready = () => state({ keySet: true, phone: '+91 90000 00000', codeSeen: true, wa: { linked: false, pairing: false, code: '' } });
+  assert.equal(shouldAutoRefreshCode(ready()), true);
+  assert.equal(shouldAutoRefreshCode(ready(), { refreshes: 4, max: 5 }), true);
+  assert.equal(shouldAutoRefreshCode(ready(), { refreshes: 5, max: 5 }), false);
+  assert.equal(shouldAutoRefreshCode(ready(), { hidden: true }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), qrMode: true }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), codeLoading: true }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), codeSeen: false }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), phone: '' }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), edit: 'key' }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), keySet: false }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), errors: { code: 'try again' } }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), wa: { linked: false, pairing: false, code: '', error: 'boom' } }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), wa: { linked: false, pairing: true, code: 'ABCD-1234' } }), false);
+  assert.equal(shouldAutoRefreshCode({ ...ready(), wa: { linked: true, pairing: false, code: '' } }), false);
 });
