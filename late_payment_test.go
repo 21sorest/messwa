@@ -505,3 +505,28 @@ func TestLatePaidFromRunningHaggle(t *testing.T) {
 		}
 	})
 }
+
+// TestQueuedLatePayerGotTy: a queued buyer who already paid says "got ty"
+// to the bot's messages. That isn't bought elsewhere, so they keep their
+// place.
+func TestQueuedLatePayerGotTy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f, id := lateFixture(t, ctx)
+		time.Sleep(payTurn + payGrace + time.Second)
+		settle()
+		f.conn.emit(f.reply(buyerB, "50?"))
+		settle()
+		f.shot(buyerA, "a40")
+		settle()
+		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerAgreed {
+			t.Fatalf("A = %+v, want back in the queue", a)
+		}
+		f.conn.emit(dm(buyerA, "got ty"))
+		settle()
+		if a := buyerState(t, f, id, buyerA); a.State != store.BuyerAgreed {
+			t.Fatalf("A = %+v after got ty, want still queued", a)
+		}
+	})
+}
