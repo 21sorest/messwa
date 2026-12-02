@@ -66,6 +66,10 @@ type intent struct {
 	// words (not an explicit refusal like "nvm"), so a follow-up "I want
 	// another for a friend" in the same burst can supersede it.
 	boughtOnly bool
+	// gotOnly marks an intentPass that came solely from a bare "got" and a
+	// sign-off ("got ty"). Once the buyer agreed it is ignored: after the
+	// QR, "got ty" means they received it.
+	gotOnly bool
 	// buyingMore marks a non-pass message that asks for another meal ("want
 	// another", "for a friend") despite an earlier purchase.
 	buyingMore bool
@@ -111,7 +115,11 @@ func (in intent) name() string {
 func combineIntents(texts []string) intent {
 	var out intent
 	bought, upi, cantPayApp, burstMulti, hasOffer, hasLower, hasPayOther, dismiss := false, false, false, false, false, false, false, false
-	explicitPass := false
+	// gotBought is bought from a "got ty" pass. It counts for any pass
+	// except an apology that says they can't pay the app ("got ty" then
+	// "i do not have sorry"): there "got ty" was about the bot's message.
+	gotBought := false
+	explicitPass, firmPass := false, false
 	lastOffer, paidUnclear := 0, false
 	// burstAmounts are the distinct amounts the burst's offers and paid
 	// messages name; more than one makes a paid claim unclear.
@@ -120,11 +128,16 @@ func combineIntents(texts []string) intent {
 	// An apology-only pass ("sorry", "i do not have sorry") is a fallback
 	// that only beats unknown/opener/ok, matching parseKind's precedence so
 	// a separate apology message never overrides a price objection or offer.
+	// A "got ty" pass beats only unknown: in "paid" then "got ty" the buyer
+	// got the bot's message, not a meal elsewhere.
 	rank := func(in intent) int {
-		if in.apologyOnly {
-			return intentRank[intentOK]
+		switch {
+		case in.apologyOnly:
+			return 2 * intentRank[intentOK]
+		case in.gotOnly:
+			return 1
 		}
-		return intentRank[in.kind]
+		return 2 * intentRank[in.kind]
 	}
 	ins := make([]intent, len(texts))
 	lastBuyingMore := -1
@@ -138,12 +151,19 @@ func combineIntents(texts []string) intent {
 		if in.boughtOnly && i < lastBuyingMore {
 			continue
 		}
-		bought = bought || in.bought
+		if in.gotOnly {
+			gotBought = gotBought || in.bought
+		} else {
+			bought = bought || in.bought
+		}
 		upi = upi || in.upi
 		cantPayApp = cantPayApp || in.cantPayApp
 		dismiss = dismiss || in.dismiss
-		if in.kind == intentPass && !in.apologyOnly {
+		if in.kind == intentPass && !in.apologyOnly && !in.gotOnly {
 			explicitPass = true
+		}
+		if in.kind == intentPass && !in.gotOnly {
+			firmPass = true
 		}
 		if in.kind == intentLower || in.lower {
 			hasLower = true
@@ -187,7 +207,13 @@ func combineIntents(texts []string) intent {
 			out = in
 		}
 	}
-	out.bought = out.kind == intentPass && bought
+	if out.gotOnly && (cantPayApp && !hasLower && !hasOffer && !hasPayOther || burstMulti) {
+		// "got ty" then "ion have it": they got the payment prompt and
+		// can't use that app. "got ty" then "2 meals" asks for more.
+		out = intent{kind: intentUnknown}
+	}
+	out.gotOnly = out.kind == intentPass && !firmPass
+	out.bought = out.kind == intentPass && (bought || gotBought && !(out.apologyOnly && cantPayApp))
 	out.upi = upi
 	out.lower = out.kind == intentPayOther && hasLower
 	out.apologyOnly = out.kind == intentPass && !explicitPass && !out.bought && out.apologyOnly
@@ -366,7 +392,13 @@ var (
 	boughtWords = newVocab("bought", "buyed", "purchased", "got for", "got from", "got another", "got one", "got other", "got elsewhere",
 		"got it", "already got", "alrdy got", "got it already", "got already", "mil gaya", "mil gya", "milgaya", "mil gayi")
 	gotItBoughtCues = newVocab("mb", "already", "alrdy", "told u", "told you", "sry", "sorry")
-	refuseFirst     = newVocab("no", "nope", "nah", "na", "nahi", "nhi")
+	// gotThanks and gotSorry are the sign-off after a bare "got" that makes
+	// it mean bought elsewhere: "got ty", "got sry". gotFiller may come with
+	// one ("got thanks bro") but not alone: "got bro" may mean "noted".
+	gotThanks   = newVocab("ty", "tysm", "thanks", "thank", "thx", "thnx", "thanx", "tq", "thnks", "thanku", "thankyou")
+	gotSorry    = newVocab("sorry", "sry", "sorri", "soz", "mb")
+	gotFiller   = newVocab("bro", "bru", "bhai", "bhaiya", "yaar", "ji", "dude", "man", "boss", "sir", "lol")
+	refuseFirst = newVocab("no", "nope", "nah", "na", "nahi", "nhi")
 	// An apology with nothing else to say is a no: "okay sorry then" after
 	// "cant go below 115". One that excuses something isn't: "sorry for the
 	// late reply, ok".
@@ -549,6 +581,34 @@ func explicitGotItBought(m msgWords) bool {
 		!okWords.in(m) && !acceptWords.in(m) && !openerWords.in(m) && !questionWords.in(m) && !lowerWords.in(m) && !payOtherWords.in(m)
 }
 
+// gotSignedOff reports whether m is "got" followed only by a sign-off:
+// "got ty", "Got thank you bro", "i got sry", "bhaiya got ty". With nothing
+// after it, with "it" ("got it thanks"), "u" ("got u") or only filler
+// ("got sir"), it may mean "understood", so it stays unknown. sorry
+// reports an apology, which "received, thanks" never has.
+func gotSignedOff(m msgWords) (ok, sorry bool) {
+	w := m.words
+	for len(w) > 0 && (w[0] == "i" || gotFiller.words[w[0]]) {
+		w = w[1:]
+	}
+	if len(w) < 2 || w[0] != "got" {
+		return false, false
+	}
+	signed := false
+	for i, x := range w[1:] {
+		switch {
+		case (x == "you" || x == "u") && w[i] == "thank":
+		case gotThanks.words[x]:
+			signed = true
+		case gotSorry.words[x]:
+			signed, sorry = true, true
+		case !gotFiller.words[x]:
+			return false, false
+		}
+	}
+	return signed, sorry
+}
+
 // parseBuyer reads one buyer message.
 func parseBuyer(text string) intent {
 	clean := stripQuotedLines(text)
@@ -683,6 +743,7 @@ func parseKind(text string) intent {
 	}
 
 	buyingMore := wantsAnother.in(m) && !negatedAnother.in(m)
+	gotOK, gotSorry := gotSignedOff(m)
 	switch {
 	case (paidMark || paidWords.in(m)) && !notPaid(m, raw):
 		return intent{kind: intentPaid, multi: hasMulti}
@@ -690,6 +751,11 @@ func parseKind(text string) intent {
 		return intent{kind: intentPass, bought: boughtWords.in(m)}
 	case !buyingMore && (boughtPassWords.in(m) || explicitGotItBought(m)):
 		return intent{kind: intentPass, bought: true, boughtOnly: true}
+	case !buyingMore && gotOK && !strings.ContainsAny(raw, "0123456789"):
+		// Digits the offer parser skipped, like "got 9876543210 thanks",
+		// say what they got. "got sry" can only mean bought elsewhere;
+		// "got ty" may mean they received the bot's message.
+		return intent{kind: intentPass, bought: true, boughtOnly: true, gotOnly: !gotSorry}
 	case hasNegated:
 		return intent{kind: intentLower}
 	case wontBuyWords.in(m):

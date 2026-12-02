@@ -2005,7 +2005,7 @@ func (ss *session) handle(texts []string) handled {
 				n.park(context.WithoutCancel(ctx), ss, "wants to pay some way other than "+way)
 			}
 			return handledNothing
-		case in.kind == intentPass:
+		case in.kind == intentPass && !in.gotOnly:
 			if ok, _ := n.m.st.MoveSellTaskBuyerFrom(ctx, n.t.ID, ss.buyer.String(), []string{store.BuyerAgreed}, store.BuyerPassed); ok {
 				n.mu.Lock()
 				ss.state = sessionEnded

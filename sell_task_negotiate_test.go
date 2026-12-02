@@ -1244,3 +1244,30 @@ func TestNegotiationPausedTimersFrozenDuringTurn(t *testing.T) {
 		}
 	})
 }
+
+// "got ty" after a quote means the buyer bought elsewhere: no restated
+// price, they're out.
+func TestNegotiationGotTy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.db")
+	synctest.Test(t, func(t *testing.T) {
+		f := newSellFixture(t, path)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := f.negotiatingManager(ctx, 40)
+		id, err := m.Start(ctx, 0, f.date, "lunch", 30, 60, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		f.conn.emit(f.reply(buyerA, "price?"))
+		settle()
+		f.conn.emit(dm(buyerA, "got ty"))
+		settle()
+		if got := texts(sentTo(f.conn.messages(), buyerA)); strings.Join(got, "|") != "60" {
+			t.Fatalf("A got %q", got)
+		}
+		if b := buyerState(t, f, id, buyerA); b.State != store.BuyerPassed {
+			t.Fatalf("A = %+v", b)
+		}
+	})
+}
