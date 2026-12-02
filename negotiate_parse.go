@@ -115,8 +115,9 @@ func (in intent) name() string {
 func combineIntents(texts []string) intent {
 	var out intent
 	bought, upi, cantPayApp, burstMulti, hasOffer, hasLower, hasPayOther, dismiss := false, false, false, false, false, false, false, false
-	// gotBought is bought from a "got ty" pass, which counts only if no
-	// other message in the burst decides it.
+	// gotBought is bought from a "got ty" pass. It counts for any pass
+	// except an apology that says they can't pay the app ("got ty" then
+	// "i do not have sorry"): there "got ty" was about the bot's message.
 	gotBought := false
 	explicitPass, firmPass := false, false
 	lastOffer, paidUnclear := 0, false
@@ -207,7 +208,7 @@ func combineIntents(texts []string) intent {
 		}
 	}
 	out.gotOnly = out.kind == intentPass && !firmPass
-	out.bought = out.kind == intentPass && (bought || out.gotOnly && gotBought)
+	out.bought = out.kind == intentPass && (bought || gotBought && !(out.apologyOnly && cantPayApp))
 	out.upi = upi
 	out.lower = out.kind == intentPayOther && hasLower
 	out.apologyOnly = out.kind == intentPass && !explicitPass && !out.bought && out.apologyOnly

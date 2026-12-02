@@ -385,6 +385,11 @@ func TestParseBuyerBoughtElsewhere(t *testing.T) {
 	if in := parseBuyer("got sry"); in.kind != intentPass || !in.bought || in.gotOnly {
 		t.Errorf("parseBuyer(got sry) = %+v, want a firm bought pass", in)
 	}
+	for _, burst := range [][]string{{"got ty", "sorry"}, {"sorry", "got ty"}, {"got ty", "no thanks"}, {"got ty", "nvm"}} {
+		if in := combineIntents(burst); in.kind != intentPass || !in.bought {
+			t.Errorf("combineIntents(%q) = %+v, want a bought pass", burst, in)
+		}
+	}
 	if in := combineIntents([]string{"got ty", "i do not have sorry"}); in.bought || !in.cantPayApp {
 		t.Errorf("combineIntents(got ty, i do not have sorry) = %+v, want can't pay app, not bought", in)
 	}
