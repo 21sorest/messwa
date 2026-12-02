@@ -207,6 +207,11 @@ func combineIntents(texts []string) intent {
 			out = in
 		}
 	}
+	if out.gotOnly && cantPayApp && !hasLower && !hasOffer && !hasPayOther {
+		// "got ty" then "ion have it": they got the payment prompt and
+		// can't use that app.
+		out = intent{kind: intentUnknown}
+	}
 	out.gotOnly = out.kind == intentPass && !firmPass
 	out.bought = out.kind == intentPass && (bought || gotBought && !(out.apologyOnly && cantPayApp))
 	out.upi = upi
@@ -576,14 +581,15 @@ func explicitGotItBought(m msgWords) bool {
 		!okWords.in(m) && !acceptWords.in(m) && !openerWords.in(m) && !questionWords.in(m) && !lowerWords.in(m) && !payOtherWords.in(m)
 }
 
-// gotSignedOff reports whether m is "got" (or "i got") followed only by a
+// gotSignedOff reports whether m is "got" (after "i" or filler, as in
+// "bhaiya got ty") followed only by a
 // sign-off: "got ty", "Got thank you bro", "i got sry". With nothing after
 // it, with "it" ("got it thanks"), "u" ("got u") or only filler ("got
 // sir"), it may mean "understood", so it stays unknown. sorry reports an
 // apology, which "received, thanks" never has.
 func gotSignedOff(m msgWords) (ok, sorry bool) {
 	w := m.words
-	if len(w) > 0 && w[0] == "i" {
+	for len(w) > 0 && (w[0] == "i" || gotFiller.words[w[0]]) {
 		w = w[1:]
 	}
 	if len(w) < 2 || w[0] != "got" {

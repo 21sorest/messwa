@@ -357,7 +357,7 @@ func TestParseBuyerBoughtElsewhere(t *testing.T) {
 		"Got it for 50", "I bought it for 50 🙏", "got for 40 from someone", "Got one for 45",
 		"i alrdy got it", "i got it already", "Sorry got already",
 		"Got it sry", "Mb bru got it", "Told u I got it", "I already got @25",
-		"got ty", "Got thanks bro", "got thank you", "got thank u", "i got sry", "Got tysm", "got tyyy", "got soz"}
+		"got ty", "Got thanks bro", "got thank you", "got thank u", "i got sry", "Got tysm", "got tyyy", "got soz", "bhaiya got ty"}
 	for _, text := range bought {
 		if in := parseBuyer(text); in.kind != intentPass || !in.bought {
 			t.Errorf("parseBuyer(%q) = %+v, want a bought pass", text, in)
@@ -388,6 +388,11 @@ func TestParseBuyerBoughtElsewhere(t *testing.T) {
 	for _, burst := range [][]string{{"got ty", "sorry"}, {"sorry", "got ty"}, {"got ty", "no thanks"}, {"got ty", "nvm"}} {
 		if in := combineIntents(burst); in.kind != intentPass || !in.bought {
 			t.Errorf("combineIntents(%q) = %+v, want a bought pass", burst, in)
+		}
+	}
+	for _, burst := range [][]string{{"got ty", "ion have it"}, {"cant do", "got ty"}, {"got ty", "dont have it"}} {
+		if in := combineIntents(burst); in.kind == intentPass || !in.cantPayApp {
+			t.Errorf("combineIntents(%q) = %+v, want can't pay app", burst, in)
 		}
 	}
 	if in := combineIntents([]string{"got ty", "i do not have sorry"}); in.bought || !in.cantPayApp {
