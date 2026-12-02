@@ -124,11 +124,16 @@ func combineIntents(texts []string) intent {
 	// An apology-only pass ("sorry", "i do not have sorry") is a fallback
 	// that only beats unknown/opener/ok, matching parseKind's precedence so
 	// a separate apology message never overrides a price objection or offer.
+	// A "got ty" pass beats only unknown: in "paid" then "got ty" the buyer
+	// got the bot's message, not a meal elsewhere.
 	rank := func(in intent) int {
-		if in.apologyOnly {
-			return intentRank[intentOK]
+		switch {
+		case in.apologyOnly:
+			return 2 * intentRank[intentOK]
+		case in.gotOnly:
+			return 1
 		}
-		return intentRank[in.kind]
+		return 2 * intentRank[in.kind]
 	}
 	ins := make([]intent, len(texts))
 	lastBuyingMore := -1
