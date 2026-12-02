@@ -366,7 +366,11 @@ var (
 	boughtWords = newVocab("bought", "buyed", "purchased", "got for", "got from", "got another", "got one", "got other", "got elsewhere",
 		"got it", "already got", "alrdy got", "got it already", "got already", "mil gaya", "mil gya", "milgaya", "mil gayi")
 	gotItBoughtCues = newVocab("mb", "already", "alrdy", "told u", "told you", "sry", "sorry")
-	refuseFirst     = newVocab("no", "nope", "nah", "na", "nahi", "nhi")
+	// gotSignOff is what may follow a bare "got" that means bought
+	// elsewhere: "got ty", "got thanks bro", "got sry".
+	gotSignOff = newVocab("ty", "tysm", "thanks", "thank", "thx", "thnx", "thanx", "tq", "thnks", "thanku", "thankyou",
+		"sorry", "sry", "sorri", "mb", "bro", "bru", "bhai", "yaar", "yar", "dude", "man", "boss", "sir", "lol")
+	refuseFirst = newVocab("no", "nope", "nah", "na", "nahi", "nhi")
 	// An apology with nothing else to say is a no: "okay sorry then" after
 	// "cant go below 115". One that excuses something isn't: "sorry for the
 	// late reply, ok".
@@ -549,6 +553,29 @@ func explicitGotItBought(m msgWords) bool {
 		!okWords.in(m) && !acceptWords.in(m) && !openerWords.in(m) && !questionWords.in(m) && !lowerWords.in(m) && !payOtherWords.in(m)
 }
 
+// gotSignedOff reports whether m is "got" (or "i got") followed only by a
+// sign-off: "got ty", "Got thank you bro", "i got sry". With nothing after
+// it, with "it" ("got it thanks") or with "u" ("got u"), it may mean
+// "understood", so it stays unknown.
+func gotSignedOff(m msgWords) bool {
+	w := m.words
+	if len(w) > 0 && w[0] == "i" {
+		w = w[1:]
+	}
+	if len(w) < 2 || w[0] != "got" {
+		return false
+	}
+	for i, x := range w[1:] {
+		if (x == "you" || x == "u") && w[i] == "thank" {
+			continue
+		}
+		if !gotSignOff.words[x] {
+			return false
+		}
+	}
+	return true
+}
+
 // parseBuyer reads one buyer message.
 func parseBuyer(text string) intent {
 	clean := stripQuotedLines(text)
@@ -688,7 +715,7 @@ func parseKind(text string) intent {
 		return intent{kind: intentPaid, multi: hasMulti}
 	case passWords.in(m) || notInterested(m.words):
 		return intent{kind: intentPass, bought: boughtWords.in(m)}
-	case !buyingMore && (boughtPassWords.in(m) || explicitGotItBought(m)):
+	case !buyingMore && (boughtPassWords.in(m) || explicitGotItBought(m) || gotSignedOff(m)):
 		return intent{kind: intentPass, bought: true, boughtOnly: true}
 	case hasNegated:
 		return intent{kind: intentLower}

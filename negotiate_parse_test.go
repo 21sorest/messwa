@@ -356,7 +356,8 @@ func TestParseBuyerBoughtElsewhere(t *testing.T) {
 		"No just bought", "I bought for 20 from someone else", "sorry got it now",
 		"Got it for 50", "I bought it for 50 🙏", "got for 40 from someone", "Got one for 45",
 		"i alrdy got it", "i got it already", "Sorry got already",
-		"Got it sry", "Mb bru got it", "Told u I got it", "I already got @25"}
+		"Got it sry", "Mb bru got it", "Told u I got it", "I already got @25",
+		"got ty", "Got thanks bro", "got thank you", "i got sry", "Got tysm"}
 	for _, text := range bought {
 		if in := parseBuyer(text); in.kind != intentPass || !in.bought {
 			t.Errorf("parseBuyer(%q) = %+v, want a bought pass", text, in)
@@ -367,7 +368,8 @@ func TestParseBuyerBoughtElsewhere(t *testing.T) {
 			t.Errorf("parseBuyer(%q) = %+v, want a plain pass", text, in)
 		}
 	}
-	for _, text := range []string{"ok got it", "got it, paying", "sorry got late, still available?"} {
+	for _, text := range []string{"ok got it", "got it, paying", "sorry got late, still available?", "got", "got it thanks", "got u",
+		"got ok", "got 45?", "got qr?"} {
 		if in := parseBuyer(text); in.kind == intentPass {
 			t.Errorf("parseBuyer(%q) = %+v, want no pass", text, in)
 		}
